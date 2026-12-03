@@ -1,0 +1,4 @@
+# Grant userspace access to the ZFlashCore device (VID 1209 / PID 0001).
+# Required for the EP0 vendor status channel (USBDEVFS_CONTROL on the
+# usbfs node); the bulk/ACM endpoints ride cdc-acm and need no rule.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="0001", MODE="0666"
