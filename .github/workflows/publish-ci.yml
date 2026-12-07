@@ -1,0 +1,67 @@
+name: ZFlashCli publish builds
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go test suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Run unit and wire tests
+        run: go test -count=1 ./...
+
+  client:
+    name: ZFlashCli (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {goos: darwin, goarch: amd64}
+          - {goos: darwin, goarch: arm64}
+          - {goos: windows, goarch: amd64}
+          - {goos: linux, goarch: amd64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Build and package ZFlashCli
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          stage="$RUNNER_TEMP/zflashcli"
+          mkdir -p "$stage/dist"
+          ver=$(head -n 1 VERSION)
+          exe="ZFlashCli$(go env GOEXE)"
+          go build -mod=readonly -trimpath \
+            -ldflags="-X main.buildProduct=ZFlashCli -X main.buildVersion=$ver -X main.buildChannel=release" \
+            -o "$stage/$exe" .
+          package="$stage/dist/ZFlashCli-$GOOS-$GOARCH"
+          if [[ "$GOOS" == windows ]]; then
+            mv "$stage/$exe" "$package.exe"
+          else
+            tar -C "$stage" -czf "$package.tar.gz" "$exe"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/zflashcli/dist/*
+          archive: false
+          if-no-files-found: error

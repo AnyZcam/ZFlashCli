@@ -29,7 +29,7 @@ type usbChild struct {
 func statusPath(tty string) (string, error) {
 	status, err := usbChildren(&statusGUID, statusHardwareID)
 	if err != nil {
-		return "", fmt.Errorf("enumerate ZFlashCore WinUSB interfaces: %w", err)
+		return "", fmt.Errorf("enumerate sappOS WinUSB interfaces: %w", err)
 	}
 	if len(status) == 0 {
 		return "", fmt.Errorf("%w: no present WinUSB status interface for 1209:0001 MI_02", errNoEP0)
@@ -41,7 +41,7 @@ func statusPath(tty string) (string, error) {
 		}
 		ports, err = usbChildren(&comPortGUID, cdcHardwareID)
 		if err != nil {
-			return "", fmt.Errorf("enumerate ZFlashCore COM ports: %w", err)
+			return "", fmt.Errorf("enumerate sappOS COM ports: %w", err)
 		}
 	}
 	return selectStatusPath(tty, status, ports)
@@ -57,7 +57,7 @@ func selectStatusPath(tty string, status, ports []usbChild) (string, error) {
 			}
 		}
 		if parent == "" {
-			return "", fmt.Errorf("%w: %s has no present ZFlashCore CDC interface", errNoEP0, tty)
+			return "", fmt.Errorf("%w: %s has no present sappOS CDC interface", errNoEP0, tty)
 		}
 	}
 	for _, child := range status {
@@ -68,7 +68,7 @@ func selectStatusPath(tty string, status, ports []usbChild) (string, error) {
 			if tty != "" {
 				return "", fmt.Errorf("%s has multiple matching WinUSB status paths", tty)
 			}
-			return "", errors.New("multiple matching ZFlashCore WinUSB interfaces; select the device with --tty COMn")
+			return "", errors.New("multiple matching sappOS WinUSB interfaces; select the camera with --tty COMn")
 		}
 		path = child.name
 	}

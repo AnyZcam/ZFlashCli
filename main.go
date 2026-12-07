@@ -1,7 +1,7 @@
-// Command zfc is the agent-facing host client for the SAP1 v1 framed
+// Command sapp is the agent-facing host client for the SAP1 v1 framed
 // protocol over a USB CDC tty.
 //
-//	zfc [GLOBAL FLAGS] COMMAND [FLAGS] [OPERANDS] [+ COMMAND ...]
+//	sapp [GLOBAL FLAGS] COMMAND [FLAGS] [OPERANDS] [+ COMMAND ...]
 //
 // One invocation is one tty open, one fresh epoch, one HELLO; `+` (or
 // `--next`) runs further commands on the same session after each FIN.
@@ -20,12 +20,67 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"syscall"
 	"time"
 )
 
-const versionString = "zfc 0.1.0 (SAP1 v1)"
+// Build identity metadata. Release builds override these via -ldflags, e.g.:
+//
+//	-X main.buildProduct=zfc -X main.buildVersion=0.2.0 -X main.buildChannel=release
+//
+// Unstamped `go build` binaries default to the "dev" channel and append Go's
+// embedded VCS revision (and -dirty when modified) so dev builds are always
+// distinguishable from published releases.
+var (
+	buildProduct = "ZFlashCli"
+	buildVersion = "0.2.0"
+	buildChannel = "dev"
+	buildCommit  = ""
+	buildDirty   = ""
+)
+
+func versionString() string {
+	commit, dirty := buildCommit, buildDirty
+	if commit == "" || dirty == "" {
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			for _, s := range bi.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					if commit == "" {
+						commit = s.Value
+					}
+				case "vcs.modified":
+					if dirty == "" {
+						dirty = s.Value
+					}
+				}
+			}
+		}
+	}
+	return formatVersionString(buildProduct, buildVersion, buildChannel, commit, dirty == "true")
+}
+
+func formatVersionString(product, version, channel, commit string, dirty bool) string {
+	ver := version
+	if channel != "" && channel != "release" {
+		ver += "-" + channel
+		short := commit
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		if short != "" {
+			ver += "+" + short
+			if dirty {
+				ver += "-dirty"
+			}
+		} else if dirty {
+			ver += "+dirty"
+		}
+	}
+	return fmt.Sprintf("%s %s (SAP1 v1)", product, ver)
+}
 
 const linuxDefaultTTY = "/dev/serial/by-id/usb-1209_0001-if00"
 
@@ -171,7 +226,7 @@ func run(args []string) int {
 	}
 	switch {
 	case err == errVersion:
-		fmt.Fprintln(os.Stdout, versionString)
+		fmt.Fprintln(os.Stdout, versionString())
 		return exitOK
 	case err != nil:
 		out.diag("error", "exit", exitUsage, "error", "usage", "sent", false, "msg", err.Error())
@@ -433,7 +488,7 @@ func parseArgv(args []string) (*config, []*command, error) {
 	if cfg.tty == "" {
 		cfg.tty = defaultTTY
 	}
-	fset := flag.NewFlagSet("zfc", flag.ContinueOnError)
+	fset := flag.NewFlagSet("sapp", flag.ContinueOnError)
 	fset.SetOutput(io.Discard)
 	fset.StringVar(&cfg.tty, "tty", cfg.tty, "")
 	fset.StringVar(&cfg.lock, "lock", cfg.lock, "")
@@ -469,7 +524,7 @@ func parseArgv(args []string) (*config, []*command, error) {
 		rest = rest[1:]
 	}
 	if len(rest) == 0 {
-		return nil, nil, errors.New("no command (zfc --help lists them)")
+		return nil, nil, errors.New("no command (sapp --help lists them)")
 	}
 	var cmds []*command
 	var cur []string

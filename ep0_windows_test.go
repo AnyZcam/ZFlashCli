@@ -36,7 +36,7 @@ func TestStatusInterfaceSelection(t *testing.T) {
 		{"", children, "", false}, // ambiguous
 		{"com3", children, "path-B", false},
 		{"COM14", children, "path-A", false},
-		{"COM5", children, "", true}, // pre-WCID sibling of a WCID device
+		{"COM5", children, "", true}, // pre-WCID sibling of a WCID camera
 		{"COM9", children, "", true}, // unrelated or disconnected COM port
 	} {
 		path, err := selectStatusPath(tc.tty, tc.children, ports)
@@ -46,12 +46,12 @@ func TestStatusInterfaceSelection(t *testing.T) {
 	}
 }
 
-// Opt-in, PnP-only check for a pre-WCID device. Verifies the real PortName
+// Opt-in, PnP-only check for a pre-WCID camera. Verifies the real PortName
 // and composite-parent lookup without opening either USB or serial handles.
 func TestPreWCIDDiscovery(t *testing.T) {
 	port := os.Getenv("SAPP_TEST_PRE_WCID_COM")
 	if port == "" {
-		t.Skip("set SAPP_TEST_PRE_WCID_COM to a present pre-WCID device port")
+		t.Skip("set SAPP_TEST_PRE_WCID_COM to a present pre-WCID camera port")
 	}
 	ports, err := usbChildren(&comPortGUID, cdcHardwareID)
 	if err != nil {
@@ -66,7 +66,7 @@ func TestPreWCIDDiscovery(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("expected a present ZFlashCore CDC child on %s", port)
+	t.Fatalf("expected a present sappOS CDC child on %s", port)
 }
 
 // Exercise the actual Windows call boundary. The callback receives the

@@ -291,9 +291,15 @@ type readyInfo struct {
 	First, Pages, NativeJob, NativeNonce uint32
 }
 
-// parseReady decodes READY_STREAM (after E): <BBBBIQ> plus <IIII> for native
-// formats. Every combination the spec does not list is rejected.
+// parseReady decodes READY_STREAM (after E) using default NAND bounds.
 func parseReady(b []byte) (readyInfo, error) {
+	return parseReadyForModel(b, nil)
+}
+
+// parseReadyForModel decodes READY_STREAM (after E): <BBBBIQ> plus <IIII> for
+// native formats, checking page bounds and stride against the negotiated model
+// profile when known. Every combination the spec does not list is rejected.
+func parseReadyForModel(b []byte, model *modelProfile) (readyInfo, error) {
 	if len(b) < 16 {
 		return readyInfo{}, protoErr("READY_STREAM body is %d bytes", len(b))
 	}
@@ -317,10 +323,11 @@ func parseReady(b []byte) (readyInfo, error) {
 		}
 		r.First, r.Pages = le.Uint32(b[16:20]), le.Uint32(b[20:24])
 		r.NativeJob, r.NativeNonce = le.Uint32(b[24:28]), le.Uint32(b[28:32])
-		if r.Pages < 1 || r.Pages > 65536 {
+		maxPages := model.nandManagedPages()
+		if r.Pages < 1 || r.Pages > maxPages {
 			return r, protoErr("native stream of %d pages", r.Pages)
 		}
-		if want := nativeWireBytes(r.Pages, ndpStride(r.Format)); r.WireBytes != want {
+		if want := nativeWireBytes(r.Pages, model.ndpStride(r.Format)); r.WireBytes != want {
 			return r, protoErr("native stream announces %d bytes, %d pages need %d", r.WireBytes, r.Pages, want)
 		}
 	default:

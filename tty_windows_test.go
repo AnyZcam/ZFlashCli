@@ -41,7 +41,7 @@ func TestDefaultLockProcessExit(t *testing.T) {
 		time.Sleep(time.Minute)
 		return
 	}
-	path := filepath.Join(t.TempDir(), "zfc-COM42.lock")
+	path := filepath.Join(t.TempDir(), "sapp-COM42.lock")
 	// A leftover marker and an actively held lock from the old implementation.
 	old, err := openLockFile(path)
 	if err != nil {

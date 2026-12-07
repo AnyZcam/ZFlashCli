@@ -60,70 +60,77 @@ var registry = []opSpec{
 	{name: "check", code: 0x14, schema: "name:plugin_name", stageOp: opPatchUpload, ro: true, aliases: []string{"plugin-check"}, help: "Check a plugin by its card basename (.zplugin or .spt)."},
 	{name: "install", code: 0x15, schema: "name:plugin_name", stageOp: opPatchUpload, aliases: []string{"plugin-apply"}, help: "Apply the plugin identified by its card basename (.zplugin or .spt)."},
 	{name: "revert", code: 0x16, help: "Revert the active plugin. The ls and status forms read cached history and current status."},
-	{name: "flash", code: opFlash, help: "Verify a decoded update package or run a supported scratch trial. Bare flash requests the device's default action."},
-	{name: "history", code: 0x18, ro: true, aliases: []string{"plugin-history", "plugin-status"}, help: "Show the plugin journal: installed plugin name, per-member region/units/stock+result digests, resume cursors, revertable state."},
+	{name: "flash", code: opFlash, help: "Verify a decoded update package, check raw EG/LI files (--check), or flash EG/LI/both (default verifies + purges revert history; --force skips both). Bare flash returns UNAVAILABLE."},
+	{name: "history", code: 0x18, ro: true, aliases: []string{"plugin-history", "plugin-status"}, help: "Show the plugin journal (installed plugin name, per-member region/units/stock+result digests, resume cursors, revertable state), or use history purge/clear to discard it."},
 
-	{name: "mem-read", code: 0x20, schema: "u64:address [u32:len]", ro: true, aliases: []string{"peek"}, help: "Read from a device byte address. The optional length is in bytes."},
-	{name: "mem-write", code: 0x21, schema: "u64:address u32:value", aliases: []string{"poke"}, help: "Write a 32-bit value at a device byte address."},
+	{name: "mem-read", code: 0x20, schema: "u64:address [u32:len]", ro: true, aliases: []string{"peek"}, help: "Read 4 to 1024 bytes (4-byte aligned, default 256) from a device byte address via fault-guarded 32-bit loads."},
+	{name: "mem-write", code: 0x21, schema: "u64:address u32:value", aliases: []string{"poke"}, help: "Write a 32-bit value to a 4-byte-aligned device byte address via a fault-guarded store and verify via readback."},
 	{name: "card-list", code: 0x22, ro: true, aliases: []string{"ls"}, help: "List the card root directory."},
 	{name: "card-read", code: 0x23, schema: "name:card_name", ro: true, aliases: []string{"cat"}, help: "Read a card-root file as diagnostic output."},
 	{name: "pull", code: opCardPull, schema: "name:card_name", ro: true, stream: 'o', format: fmtRaw, tail: tailRawCRC, aliases: []string{"card-pull", "get"}, help: "Copy a card-root file to the host and verify its size and CRC-32."},
 	{name: "push", code: 0x25, schema: "N name:card_name", stream: 'i', format: fmtRaw, tail: tailRawCRC, aliases: []string{"card-push", "recv"}, help: "Send a local file to the card root. The client checks the remote size and CRC-32 after transfer."},
 	{name: "card-hash", code: 0x26, schema: "name:card_name", ro: true, tail: tailHash, aliases: []string{"crc"}, help: "Return the byte count and CRC-32 of a card-root file."},
-	{name: "sector-dump", code: 0x27, schema: "u64:lba", ro: true, help: "Read a sector at the given logical block address (LBA)."},
-	{name: "shutdown", code: 0x28, subop: 1, aliases: []string{"poweroff"}, help: "Flush the card and shut down a supported M1 developer build. The poweroff alias is deprecated."},
+	{name: "sector-dump", code: 0x27, schema: "u64:lba", ro: true, help: "Read one 512-byte storage sector at the given logical block address (LBA)."},
+	{name: "shutdown", code: 0x28, subop: 1, aliases: []string{"poweroff"}, help: "Flush the card and shut down a supported developer build (ZR SAPP_ZR_POWEROFF builds only). The poweroff alias is deprecated."},
 	{name: "activate", code: 0x29, schema: "name:card_name", aliases: []string{"card-activate"}, help: "Make a staged card-root file SAPPLED.BIN for the next boot. Parks the current image in the first free PARK.BIN, PARK1.BIN, or PARK2.BIN."},
 
-	{name: "nor-id", code: 0x30, ro: true, help: "Read the NOR flash identification."},
-	{name: "nor-stat", code: 0x31, ro: true, help: "Read NOR controller and flash status."},
-	{name: "nor-read", code: 0x32, schema: "u32:flash_off u32:len", ro: true, help: "Read 1 to 1024 bytes and display the data."},
-	{name: "nor-hash", code: 0x33, schema: "u32:flash_off u32:len", ro: true, tail: tailHash, help: "Return the byte count and CRC-32 of a NOR range."},
-	{name: "nor-pull", code: 0x34, schema: "u32:flash_off u32:len", ro: true, stream: 'o', format: fmtRaw, tail: tailRawCRC, help: "Copy the requested NOR bytes to the host and verify the count and CRC-32."},
-	{name: "nor-dump", code: 0x35, schema: "u8:has_extent [u32:flash_off u32:len] name:card_name", help: "Write a NOR dump to a card-root file. Use 0 <card_name> for the full flash, or 1 <flash_off> <len> <card_name> for a 4-byte-aligned byte range."},
-	{name: "nor-sfdp", code: 0x36, schema: "u8:mode", ro: true, help: "Read NOR SFDP parameters. Mode 0 uses DDR, 1 uses SDR with 3 address bytes, and 2 uses SDR with 4 address bytes."},
-	{name: "nor-program", code: 0x37, schema: "u32:flash_off N u8:has_hash [u32:unit_crc32] DATA", help: "Program 4 to 32 inline bytes at a 4-byte-aligned flash byte offset. Use 0 to omit the unit hash or 1 <unit_crc32> when the device requires it."},
-	{name: "nor-erase", code: 0x38, schema: "u32:unit_index u32:unit_crc32", help: "Erase the numbered NOR erase unit. Supply its current whole-unit CRC-32."},
-	{name: "nor-write-inline", code: 0x39, schema: "u32:flash_off N u32:unit_crc32 DATA", help: "Write 4 to 32 inline bytes at a 4-byte-aligned flash byte offset. Supply the current whole-unit CRC-32."},
-	{name: "nor-push", code: 0x3a, schema: "u32:flash_off N u32:unit_crc32 BCRC", stream: 'i', format: fmtRaw, tail: tailRawCRC, help: "Transfer a whole erase unit at its starting flash byte offset. Supply the current whole-unit CRC-32."},
-	{name: "nor-write-stream", code: 0x3b, schema: "u32:flash_off N u32:unit_crc32 BCRC", stream: 'i', format: fmtRaw, tail: tailRawCRC, help: "Transfer a 4-byte-aligned byte range within one NOR unit. Supply the flash byte offset and current whole-unit CRC-32."},
-	{name: "nor-plugin-check", code: 0x3c, schema: "u8:full name:plugin_name", ro: true, help: "Check a card plugin against NOR. Select 0 for a range check or 1 for a full check."},
-	{name: "nor-plugin-apply", code: 0x3d, schema: "name:plugin_name", help: "Apply a card plugin to its NOR target."},
-	{name: "nor-revert", code: 0x3e, help: "Revert the saved NOR plugin."},
+	{name: "nor-id", code: 0x30, ro: true, help: "Read the 3-byte NOR flash JEDEC identification."},
+	{name: "nor-stat", code: 0x31, ro: true, help: "Read NOR controller status, geometry strap, poison latch, and flash status registers (SR05/SR70)."},
+	{name: "nor-read", code: 0x32, schema: "u32:flash_off u32:len", ro: true, help: "Read 1 to 1024 bytes from NOR and display the data."},
+	{name: "nor-hash", code: 0x33, schema: "u32:flash_off u32:len", ro: true, tail: tailHash, help: "Return the byte count and IEEE CRC-32 of a NOR byte range (1 B to 128 MiB)."},
+	{name: "nor-pull", code: 0x34, schema: "u32:flash_off u32:len", ro: true, stream: 'o', format: fmtRaw, tail: tailRawCRC, help: "Copy the requested NOR byte range (1 B to 128 MiB) to the host and verify the count and CRC-32."},
+	{name: "nor-dump", code: 0x35, schema: "u8:has_extent [u32:flash_off u32:len] name:card_name", help: "Write a NOR dump to a card-root file. Use 0 <card_name> for the full 128 MiB flash window, or 1 <flash_off> <len> <card_name> for a 4-byte-aligned byte range."},
+	{name: "nor-sfdp", code: 0x36, schema: "u8:mode", ro: true, help: "Read NOR SFDP parameters (RW265 dev builds). Mode 0 uses octal-DDR, 1 uses SDR with 3 address bytes, and 2 uses SDR with 4 address bytes."},
+	{name: "nor-program", code: 0x37, schema: "u32:flash_off N u8:has_hash [u32:unit_crc32] DATA", help: "Program 4 to 32 inline bytes (1->0 bit clearing only; no erase) at a 4-byte-aligned NOR offset within one unit. Supply 1 <unit_crc32>, or use --no-confirm with only <flash_off> on ordinary units."},
+	{name: "nor-erase", code: 0x38, schema: "u32:unit_index u32:unit_crc32", help: "Erase the numbered NOR erase unit (128 KiB on ZR/Z6III/Z9; 64 KiB on Z8/Zf/Z5II). Supply its live whole-unit CRC-32, or use --no-confirm with only <unit_index> on ordinary units."},
+	{name: "nor-write-inline", code: 0x39, schema: "u32:flash_off N u32:unit_crc32 DATA", help: "ERASE THE WHOLE NOR ERASE UNIT and program 4 to 32 inline bytes at a 4-byte-aligned offset (all other bytes in the unit become 0xFF). Supply the live whole-unit CRC-32, or --no-confirm with only <flash_off> on ordinary units."},
+	{name: "nor-push", code: 0x3a, schema: "u32:flash_off N u32:unit_crc32 BCRC", stream: 'i', format: fmtRaw, tail: tailRawCRC, help: "Erase and program one whole NOR erase unit (128 KiB or 64 KiB) from --in at its unit-aligned flash byte offset. Supply the live whole-unit CRC-32, or --no-confirm with only <flash_off> on ordinary units."},
+	{name: "nor-write-stream", code: 0x3b, schema: "u32:flash_off N u32:unit_crc32 BCRC", stream: 'i', format: fmtRaw, tail: tailRawCRC, help: "ERASE THE WHOLE NOR ERASE UNIT and program a 4-byte-aligned streamed range within that unit (all other bytes in the unit become 0xFF). Supply the live whole-unit CRC-32, or --no-confirm with only <flash_off> on ordinary units."},
+	{name: "nor-plugin-check", code: 0x3c, schema: "u8:full name:plugin_name", ro: true, help: "Check a card plugin against its NOR target (dev-extract builds). Select 0 for a range check or 1 for a full check."},
+	{name: "nor-plugin-apply", code: 0x3d, schema: "name:plugin_name", help: "Apply a card plugin to its NOR target (dev-extract scoped apply)."},
+	{name: "nor-revert", code: 0x3e, help: "Revert the active plugin archive via the dev-extract scoped revert opcode."},
 
-	{name: "nf-init", code: 0x40, help: "Initialize the NAND controller."},
-	{name: "nf-configure", code: 0x41, help: "Configure the NAND controller."},
-	{name: "nand-read", code: 0x42, schema: "u32:block u32:page", ro: true, help: "Read a physical NAND page by block number and page within the block."},
-	{name: "nand-pin", code: 0x43, schema: "u32:block", help: "Pin a physical NAND block for subsequent observations."},
-	{name: "nand-unpin", code: 0x44, help: "Release the pinned NAND block."},
-	{name: "nand-raw", code: 0x45, schema: "u32:native_nonce", help: "Request a raw NAND observation with a nonzero native job nonce."},
-	{name: "nand-scan", code: 0x46, schema: "u32:native_nonce u8:main_mode", help: "Start a NAND scan with a nonzero native nonce. Use mode 0 for a normal scan or 1 for MAIN scan rules."},
-	{name: "nand-scout", code: 0x47, schema: "u32:native_nonce u32:block", help: "Scout a physical block (0 through 1023) with a nonzero native job nonce."},
-	{name: "nand-scout-status", code: 0x48, ro: true, help: "Show the current NAND scout state."},
-	{name: "nand-scout-record", code: 0x49, schema: "u32:slot", ro: true, help: "Read a NAND scout record from slot 0 through 3."},
-	{name: "nand-dump", code: 0x4a, schema: "[u32:first_block u32:first_page u32:last_block u32:last_page]", help: "Capture physical NAND to card files. Omit all four bounds for the full domain, or give both inclusive endpoints (blocks 0–1023, pages 0–63)."},
-	{name: "nand-pull", code: 0x4b, schema: "u32:native_nonce [u32:first_block u32:first_page u32:last_block u32:last_page]", ro: true, stream: 'o', format: fmtPhysical, tail: tailNative, help: "Stream physical NAND as NDP2 with a nonzero native nonce. Omit all four bounds for the full domain, or give both inclusive endpoints (blocks 0–1023, pages 0–63)."},
-	{name: "nand-verify", code: 0x4c, ro: true, help: "Verify the card files from the last completed NAND dump against its capture CRCs."},
-	{name: "nand-stage", code: 0x4d, schema: "name:card_name", tail: tailHash, help: "Stage a 2072-byte page image from the named card-root file."},
-	{name: "nand-write", code: 0x4e, schema: "u32:block u32:page", help: "Write the staged page image to a physical NAND block and page."},
-	{name: "nand-erase", code: 0x4f, schema: "u32:block u32:block_crc32", help: "Erase the physical NAND block after checking its current block CRC-32."},
+	{name: "nf-init", code: 0x40, help: "Initialize the NAND flash controller (9-store cold prefix; prerequisite for nf-configure)."},
+	{name: "nf-configure", code: 0x41, help: "Configure the NAND flash controller timings and DMA window (prerequisite for physical/logical NAND ops)."},
+	{name: "nand-read", code: 0x42, schema: "u32:block u32:page", ro: true, help: "Read one physical NAND page (2048 B main + 24 B meta) by block (0–1023) and page (0–63) under ordinary ECC."},
+	{name: "nand-pin", code: 0x43, schema: "u32:block", help: "Pin a candidate physical NAND block (0–1023) for legacy qualification ladder reads."},
+	{name: "nand-unpin", code: 0x44, help: "Release the pinned physical NAND block (before qualification reads begin)."},
+	{name: "nand-raw", code: 0x45, schema: "u32:native_nonce", help: "Run one RAW24 physical NAND observation at block 1 page 0 with a nonzero native nonce (locks out ordinary reads until reboot)."},
+	{name: "nand-scan", code: 0x46, schema: "u32:native_nonce u8:main_mode", help: "Sweep page 0 of physical blocks 0–1023 under RAW24 with a nonzero native nonce (mode 0 full sweep; mode 1 MAIN stop rules)."},
+	{name: "nand-scout", code: 0x47, schema: "u32:native_nonce u32:block", help: "Scout page 0 of physical block 0–1023 under RAW24 into a scout record slot (max 4 sequential slots) with a nonzero native nonce."},
+	{name: "nand-scout-status", code: 0x48, ro: true, help: "Show the current NAND scout session ownership, state, and published record count."},
+	{name: "nand-scout-record", code: 0x49, schema: "u32:slot", ro: true, help: "Read a published NAND scout record from slot 0 through 3."},
+	{name: "nand-dump", code: 0x4a, schema: "[u32:first_block u32:first_page u32:last_block u32:last_page]", help: "Capture physical NAND to card-root files (refused if plugin history is occupied). Omit all four bounds for the full domain (0 0 1023 63), or give both inclusive endpoints (blocks 0–1023, pages 0–63)."},
+	{name: "nand-pull", code: 0x4b, schema: "u32:native_nonce [u32:first_block u32:first_page u32:last_block u32:last_page]", ro: true, stream: 'o', format: fmtPhysical, tail: tailNative, help: "Stream physical NAND as NDP2 (2048 B main + 24 B meta + 16 B record per page) with a nonzero native nonce. Omit all four bounds for the full domain (0 0 1023 63), or give both inclusive endpoints (blocks 0–1023, pages 0–63)."},
+	{name: "nand-verify", code: 0x4c, ro: true, help: "Verify the card files from the last completed nand-dump of this boot against its capture CRCs (card-only; no NAND access)."},
+	{name: "nand-stage", code: 0x4d, schema: "name:card_name", tail: tailHash, help: "Stage a 2072-byte (2048 B main + 24 B meta) page image from a card-root file into RAM."},
+	{name: "nand-write", code: 0x4e, schema: "u32:block u32:page", help: "Legacy/unrouted on current Milestone N builds: write the staged 2072-byte page image to a physical NAND block and page (check sapp hello bitmap)."},
+	{name: "nand-erase", code: 0x4f, schema: "u32:block u32:block_crc32", help: "Legacy/unrouted on current Milestone N builds: erase the physical NAND block after checking its live block CRC-32 (check sapp hello bitmap)."},
 
-	{name: "nand-lstat", code: 0x50, ro: true, help: "Show logical NAND mount and mapping statistics."},
-	{name: "nand-lread", code: 0x51, schema: "u32:lpn", ro: true, help: "Read one logical NAND page. Supply exactly one logical page number (LPN)."},
-	{name: "nand-lwrite", code: 0x52, schema: "u32:lpn name:card_name", help: "Write one logical NAND page using the 2048-byte card-root file."},
-	{name: "nand-ldiscard", code: 0x53, schema: "u32:lpn", help: "Discard one logical NAND page by its logical page number."},
-	{name: "nand-lpull", code: 0x54, schema: "u32:first_lpn u32:last_lpn", ro: true, stream: 'o', format: fmtLogical, tail: tailNative, help: "Stream logical NAND as NDP2. Both logical page numbers are inclusive. Use equal endpoints for one page."},
-	{name: "nand-plugin-check", code: 0x55, schema: "u8:full name:plugin_name", ro: true, help: "Check a card plugin against logical NAND. Select 0 for a range check or 1 for a full check."},
-	{name: "nand-plugin-apply", code: 0x56, schema: "name:plugin_name", help: "Apply a card plugin to its logical NAND target."},
+	{name: "nand-lstat", code: 0x50, ro: true, help: "Mount logical NAND FTL (if needed) and show logical volume and mapping statistics."},
+	{name: "nand-lread", code: 0x51, schema: "u32:lpn", ro: true, help: "Read one logical NAND page (2048 B). Supply exactly one logical page number (LPN, 0–65535)."},
+	{name: "nand-lwrite", code: 0x52, schema: "u32:lpn name:card_name", help: "Legacy/unrouted on current Milestone N builds: write one logical NAND page from a 2048-byte card-root file (check sapp hello bitmap)."},
+	{name: "nand-ldiscard", code: 0x53, schema: "u32:lpn", help: "Legacy/unrouted on current Milestone N builds: discard (unmap) one logical NAND page by its logical page number (check sapp hello bitmap)."},
+	{name: "nand-lpull", code: 0x54, schema: "u32:first_lpn u32:last_lpn", ro: true, stream: 'o', format: fmtLogical, tail: tailNative, help: "Stream logical NAND as NDP2 (2048 B + 16 B record per page). Both logical page numbers are inclusive. Use equal endpoints for one page."},
+	{name: "nand-plugin-check", code: 0x55, schema: "u8:full name:plugin_name", ro: true, help: "Check a card plugin against its logical NAND target (dev-extract builds). Select 0 for a range check or 1 for a full check."},
+	{name: "nand-plugin-apply", code: 0x56, schema: "name:plugin_name", help: "Apply a card plugin to its logical NAND target (dev-extract scoped apply)."},
 
-	{name: "inp-init", code: 0x60, help: "Initialize the device input driver."},
-	{name: "inp-once", code: 0x61, help: "Poll the device inputs once."},
-	{name: "inp-regs", code: 0x62, ro: true, help: "Read the input driver registers."},
-	{name: "noc-replay", code: 0x63, help: "Request the device NoC replay sequence."},
+	{name: "inp-init", code: 0x60, help: "Initialize the device input driver (Milestone C2 research builds only; unrouted on Milestone N)."},
+	{name: "inp-once", code: 0x61, help: "Poll the device inputs once (Milestone C2 research builds only; unrouted on Milestone N)."},
+	{name: "inp-regs", code: 0x62, ro: true, help: "Read the input driver registers (Milestone C2 research builds only; unrouted on Milestone N)."},
+	{name: "noc-replay", code: 0x63, help: "Request the device NoC replay sequence (ZR Milestone C2 research builds only; unrouted on Milestone N)."},
 }
 
-const opPatchUpload, opFlash, opCardPull, opCardPush, opCardHash uint8 = 0x13, 0x17, 0x24, 0x25, 0x26
+const opPatchUpload, opFlash, opHistory, opCardPull, opCardPush, opCardHash uint8 = 0x13, 0x17, 0x18, 0x24, 0x25, 0x26
 
-// Per-invocation override flag appended to dev write requests (0x37..0x3b, 0x4e, 0x4f, 0x52, 0x53).
+var historyPurgeOp = opSpec{
+	name:  "history purge",
+	code:  opHistory,
+	subop: 1,
+	help:  "Discard the private NAND SAPHIST2 plugin archive without touching NOR flash.",
+}
+
+// Per-invocation bypass flag appended to dev write requests (0x37..0x3b, 0x4e, 0x4f, 0x52, 0x53).
 const devFlagNoConfirm uint8 = 0x80
 
 // Selectors and operands from payload/client_framed_dispatch.c.
@@ -131,15 +138,21 @@ var flashModes = []opSpec{
 	{name: "flash verify", code: opFlash, subop: 1, stageOp: opCardPush, schema: "name:image_name", ro: true, help: "Verify the decoded update package on the card."},
 	{name: "flash scratch-eg", code: opFlash, subop: 2, stageOp: opCardPush, schema: "crc32:target_crc32 name:image_name", help: "Run the EG scratch trial on a build that supports it."},
 	{name: "flash scratch-li", code: opFlash, subop: 3, stageOp: opCardPush, schema: "crc32:target_crc32 name:image_name", help: "Run the LI scratch trial on a build that supports it."},
-	{name: "flash eg", code: opFlash, subop: 4, stageOp: opCardPush, schema: "name:image_name", help: "Flash a raw EG/MAIN component file from the card to its NOR region."},
-	{name: "flash li", code: opFlash, subop: 5, stageOp: opCardPush, schema: "name:image_name", help: "Flash a raw LI/NISI volume file from the card to its NAND pages."},
-	{name: "flash both", code: opFlash, subop: 6, schema: "name8:eg_name name:li_name", help: "Flash EG and LI card files in one job."},
+	{name: "flash eg", code: opFlash, subop: 4, stageOp: opCardPush, schema: "name:image_name", help: "Validate and flash an EG/MAIN component file from the card to NOR, then purge revert history."},
+	{name: "flash li", code: opFlash, subop: 5, stageOp: opCardPush, schema: "name:image_name", help: "Validate and flash an LI/NISI volume file from the card to logical NAND, then purge revert history."},
+	{name: "flash both", code: opFlash, subop: 6, schema: "name8:eg_name name:li_name", help: "Validate and flash EG and LI card files in one job, then purge revert history."},
 }
 
 var flashCheckModes = []opSpec{
 	{name: "flash --check eg", code: opFlash, subop: 7, schema: "name:image_name", ro: true, help: "Validate an EG/MAIN card file without writing."},
 	{name: "flash --check li", code: opFlash, subop: 8, schema: "name:image_name", ro: true, help: "Validate an LI/NISI card file without writing."},
 	{name: "flash --check both", code: opFlash, subop: 9, schema: "name8:eg_name name:li_name", ro: true, help: "Validate EG and LI card files without writing."},
+}
+
+var flashForceModes = []opSpec{
+	{name: "flash --force eg", code: opFlash, subop: 10, stageOp: opCardPush, schema: "name:image_name", help: "Raw flash an EG/MAIN card file to NOR without input validation or history purge."},
+	{name: "flash --force li", code: opFlash, subop: 11, stageOp: opCardPush, schema: "name:image_name", help: "Raw flash an LI/NISI card file to logical NAND without input validation or history purge."},
+	{name: "flash --force both", code: opFlash, subop: 12, schema: "name8:eg_name name:li_name", help: "Raw flash EG and LI card files in one job without input validation or history purge."},
 }
 
 func lookupFlash(mode string) *opSpec {
@@ -160,7 +173,19 @@ func lookupFlashCheck(mode string) *opSpec {
 	return nil
 }
 
-func selectFlashMode(pos []string, flags map[string]*bool, check bool) (*opSpec, []string, error) {
+func lookupFlashForce(mode string) *opSpec {
+	for i := range flashForceModes {
+		if flashForceModes[i].name == "flash --force "+mode {
+			return &flashForceModes[i]
+		}
+	}
+	return nil
+}
+
+func selectFlashMode(pos []string, flags map[string]*bool, check, force bool) (*opSpec, []string, error) {
+	if check && force {
+		return nil, nil, errors.New("flash: --check and --force cannot be combined")
+	}
 	var choice *opSpec
 	var choiceName string
 	for name, enabled := range flags {
@@ -184,6 +209,18 @@ func selectFlashMode(pos []string, flags map[string]*bool, check bool) (*opSpec,
 		}
 		return nil, nil, fmt.Errorf("flash --check: mode %q not supported (use eg, li, or both)", choiceName)
 	}
+	if force {
+		if choice == nil {
+			if len(pos) == 0 {
+				return nil, nil, errors.New("flash --force: choose eg, li, or both")
+			}
+			choiceName, pos = pos[0], pos[1:]
+		}
+		if fm := lookupFlashForce(choiceName); fm != nil {
+			return fm, pos, nil
+		}
+		return nil, nil, fmt.Errorf("flash --force: mode %q not supported (use eg, li, or both)", choiceName)
+	}
 	if choice != nil {
 		return choice, pos, nil
 	}
@@ -193,7 +230,7 @@ func selectFlashMode(pos []string, flags map[string]*bool, check bool) (*opSpec,
 	if mode := lookupFlash(pos[0]); mode != nil {
 		return mode, pos[1:], nil
 	}
-	return nil, nil, fmt.Errorf("flash: unknown subcommand %q (see zfc help flash)", pos[0])
+	return nil, nil, fmt.Errorf("flash: unknown subcommand %q (see sapp help flash)", pos[0])
 }
 
 func (sp *opSpec) defaultsToBasename() bool {
@@ -214,7 +251,7 @@ func (sp *opSpec) flags() map[string]bool {
 		"in":             sp.stream == 'i' || schemaNeedsLocal(sp.schema) || sp.stageOp != 0,
 		"upload":         sp.stageOp != 0,
 		"out":            sp.stream == 'o',
-		"force":          sp.stream == 'o',
+		"force":          sp.stream == 'o' || (sp.code == opFlash && (sp.subop == 4 || sp.subop == 5 || sp.subop == 6 || sp.subop == 10 || sp.subop == 11 || sp.subop == 12)),
 		"no-verify":      sp.code == opCardPush,
 		"no-confirm":     sp.supportsDevNoConfirm(),
 		"allow-unmapped": sp.format == fmtLogical,
@@ -283,11 +320,33 @@ func (c *command) wantsFlashLegs() bool {
 	}
 	switch c.opcode {
 	case opFlash:
-		return (len(c.operands) > 0 && c.operands[0] == 6) || c.name == "flash both"
+		return (len(c.operands) > 0 && (c.operands[0] == 6 || c.operands[0] == 12)) ||
+			c.name == "flash both" || c.name == "flash --force both"
 	case 0x15, 0x16, 0x3d, 0x3e, 0x56:
 		return true
 	}
 	return false
+}
+
+func (c *command) isFlashFile() (ok bool, force bool) {
+	if c == nil || c.opcode != opFlash {
+		return false, false
+	}
+	if len(c.operands) > 0 {
+		switch c.operands[0] {
+		case 4, 5, 6:
+			return true, false
+		case 10, 11, 12:
+			return true, true
+		}
+	}
+	switch c.name {
+	case "flash eg", "flash li", "flash both":
+		return true, false
+	case "flash --force eg", "flash --force li", "flash --force both":
+		return true, true
+	}
+	return false, false
 }
 
 // parseCommand parses one command's argv (argv[0] is the command name).
@@ -307,9 +366,17 @@ func parseCommand(argv []string) (*command, error) {
 			if argv[1] == "flash" {
 				return nil, helpRequest("flash " + strings.TrimPrefix(argv[2], "--"))
 			}
-			return nil, errors.New("usage: zfc help [command]")
+			if argv[1] == "history" && (argv[2] == "purge" || argv[2] == "clear") {
+				return nil, helpRequest("history purge")
+			}
+			return nil, errors.New("usage: sapp help [command]")
+		case 4:
+			if argv[1] == "flash" && (argv[2] == "--check" || argv[2] == "--force") {
+				return nil, helpRequest("flash " + argv[2] + " " + argv[3])
+			}
+			return nil, errors.New("usage: sapp help [command]")
 		default:
-			return nil, errors.New("usage: zfc help [command]")
+			return nil, errors.New("usage: sapp help [command]")
 		}
 	}
 	fset := flag.NewFlagSet(c.name, flag.ContinueOnError)
@@ -349,9 +416,12 @@ func parseCommand(argv []string) (*command, error) {
 		if err := fset.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				if c.name == "flash" {
-					if mode, _, err := selectFlashMode(c.pos, flashFlags, flashCheck != nil && *flashCheck); err == nil {
+					if mode, _, err := selectFlashMode(c.pos, flashFlags, flashCheck != nil && *flashCheck, c.force); err == nil {
 						return nil, helpRequest(mode.name)
 					}
+				}
+				if sp := lookupOp(c.name); sp != nil && sp.code == opHistory && len(c.pos) == 1 && (c.pos[0] == "purge" || c.pos[0] == "clear") {
+					return nil, helpRequest("history purge")
 				}
 				return nil, helpRequest(c.name)
 			}
@@ -368,7 +438,7 @@ func parseCommand(argv []string) (*command, error) {
 	set := map[string]bool{}
 	fset.Visit(func(f *flag.Flag) {
 		n := f.Name
-		if flashFlags[n] != nil || (c.name == "flash" && n == "check") {
+		if flashFlags[n] != nil || (c.name == "flash" && (n == "check" || n == "force")) {
 			return // handled by selectFlashMode
 		}
 		switch n {
@@ -432,14 +502,18 @@ func parseCommand(argv []string) (*command, error) {
 	default:
 		sp := lookupOp(c.name)
 		if sp == nil {
-			return nil, fmt.Errorf("unknown command %q (zfc --help lists them)", c.name)
+			return nil, fmt.Errorf("unknown command %q (sapp --help lists them)", c.name)
 		}
 		if sp.code == opFlash {
 			var err error
-			sp, c.pos, err = selectFlashMode(c.pos, flashFlags, flashCheck != nil && *flashCheck)
+			sp, c.pos, err = selectFlashMode(c.pos, flashFlags, flashCheck != nil && *flashCheck, c.force)
 			if err != nil {
 				return nil, err
 			}
+			c.name = sp.name
+		} else if sp.code == opHistory && len(c.pos) == 1 && (c.pos[0] == "purge" || c.pos[0] == "clear") {
+			sp = &historyPurgeOp
+			c.pos = nil
 			c.name = sp.name
 		}
 		c.kind, c.spec, c.opcode, c.readOnly = ckOp, sp, sp.code, sp.ro
@@ -507,7 +581,7 @@ func parseHexCRC(s string) (uint32, error) {
 	return uint32(v), err
 }
 
-// The product accepts a UTF-8 FatFs basename and a plugin-specific suffix.
+// The product accepts a UTF-8 FatFs basename and a patch-specific suffix.
 // Generic CARD_PUSH can impose a smaller limit on the connected build.
 func validCardBasename(name string, patch bool) bool {
 	if name == "" || len(name) > 255 || !utf8.ValidString(name) || name[0] == ' ' ||

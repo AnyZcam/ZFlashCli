@@ -14,7 +14,7 @@ type ttyPort = os.File
 
 const defaultTTY = ""
 
-var errUnsupportedOS = errors.New("zfc: serial transport is unavailable on this platform")
+var errUnsupportedOS = errors.New("sapp: serial transport is unavailable on this platform")
 
 func openTTY(string) (*os.File, error)                 { return nil, errUnsupportedOS }
 func fdControl(*os.File, func(fd uintptr) error) error { return errUnsupportedOS }
@@ -23,7 +23,7 @@ func clearInput(uintptr) error                         { return errUnsupportedOS
 func discardOutput(uintptr) error                      { return errUnsupportedOS }
 func openErrClass(error) string                        { return "other" }
 func defaultLockPath(tty string) string {
-	return filepath.Join(os.TempDir(), "zfc-"+filepath.Base(tty)+".lock")
+	return filepath.Join(os.TempDir(), "sapp-"+filepath.Base(tty)+".lock")
 }
 func openLockFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)

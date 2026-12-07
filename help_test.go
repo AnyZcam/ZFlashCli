@@ -87,7 +87,7 @@ func TestHelpForStorageOperands(t *testing.T) {
 		{"nor-dump", "nor-dump <has_extent> [<flash_off> <len>] <card_name>", []string{"0 <card_name>", "1 <flash_off> <len> <card_name>"}},
 	} {
 		page := requestedPage(t, "help", tc.name)
-		if !strings.HasPrefix(page, "Usage: zfc "+tc.usage+"\n") {
+		if !strings.HasPrefix(page, "Usage: sapp "+tc.usage+"\n") {
 			t.Errorf("%s: unexpected usage line %q", tc.name, strings.SplitN(page, "\n", 2)[0])
 		}
 		for _, term := range tc.terms {
@@ -159,24 +159,24 @@ func TestProductionVerbManuals(t *testing.T) {
 		verb  string
 		terms []string
 	}{
-		{"upload", []string{"Usage: zfc upload", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "sent=false", "ENGINE_ERROR", "ERR upload_integrity"}},
-		{"check", []string{"Usage: zfc check", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "--upload", "PLUGIN metadata=ok", "DONE PLUGIN CHECK", "detail=6"}},
-		{"install", []string{"Usage: zfc install", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "--upload", "ERR PLUGIN history state", "detail=10", "detail=6", "detached=true", "DONE PLUGIN active"}},
-		{"revert", []string{"Usage: zfc revert", "Device behavior", "Crash recovery", "Output:", "Errors:", "Timing:", "Examples:", "PLUGIN torn_unit", "PLUGIN scratch_restore", "DONE PLUGIN REVERT stock", "revert ls [--ep0]"}},
-		{"list", []string{"Usage: zfc list", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "zplugin", "image", "DONE LIST"}},
-		{"history", []string{"Usage: zfc history", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "HISTORY state=empty", "MEMBER index=", "revertable="}},
-		{"info", []string{"Usage: zfc info", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "fw_stock", "status 2"}},
-		{"flash", []string{"Usage: zfc flash", "Subcommands", "Device behavior:", "Errors:", "Timing:", "Examples:", "DECODED Vendor update package", "ERR flash_verify directory", "flash --check", "PLAN", "290 s", "production builds"}},
-		{"card-list", []string{"Usage: zfc card-list", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "Aliases: ls."}},
-		{"card-read", []string{"Usage: zfc card-read", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "Aliases: cat.", "zfc pull"}},
-		{"pull", []string{"Usage: zfc pull", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "PATH.part", "128 MiB", "Aliases: card-pull, get."}},
-		{"push", []string{"Usage: zfc push", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "128 MiB", "zfc activate", "Aliases: card-push, recv."}},
-		{"card-hash", []string{"Usage: zfc card-hash", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "byte_count", "Aliases: crc."}},
-		{"activate", []string{"Usage: zfc activate", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "SAPPLED.BIN", "PARK.BIN", "FR_INVALID_NAME", "Aliases: card-activate."}},
-		{"status", []string{"Usage: zfc status", "Views:", "Flags:", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "--ep0", "build identity"}},
-		{"ver", []string{"Usage: zfc ver", "Forms and flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "view 4", "--ep0", "echo_nonce"}},
-		{"cancel", []string{"Usage: zfc cancel", "Flags:", "DETACHED", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "STALE", "--ep0 is NOT accepted", "job_serial"}},
-		{"batch", []string{"Usage: zfc batch", "Flags:", "Greedy-operand trap:", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "--next", "batch ver info --next", "batch ver --next info --next history"}},
+		{"upload", []string{"Usage: sapp upload", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "sent=false", "ENGINE_ERROR", "ERR upload_integrity"}},
+		{"check", []string{"Usage: sapp check", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "--upload", "PLUGIN metadata=ok", "DONE PLUGIN CHECK", "detail=6"}},
+		{"install", []string{"Usage: sapp install", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "--upload", "ERR PLUGIN history state", "detail=10", "detail=6", "detached=true", "DONE PLUGIN active"}},
+		{"revert", []string{"Usage: sapp revert", "Device behavior", "Crash recovery", "Output:", "Errors:", "Timing:", "Examples:", "PLUGIN torn_unit", "PLUGIN scratch_restore", "DONE PLUGIN REVERT stock", "revert ls [--ep0]"}},
+		{"list", []string{"Usage: sapp list", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "zplugin", "image", "DONE LIST"}},
+		{"history", []string{"Usage: sapp history", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "HISTORY state=empty", "MEMBER index=", "revertable="}},
+		{"info", []string{"Usage: sapp info", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "fw_stock", "status 2"}},
+		{"flash", []string{"Usage: sapp flash", "Subcommands", "Device behavior:", "Errors:", "Timing:", "Examples:", "DECODED Nikon update package", "ERR flash_verify directory", "flash --check", "flash --force", "PLAN", "290 s", "production builds"}},
+		{"card-list", []string{"Usage: sapp card-list", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "Aliases: ls."}},
+		{"card-read", []string{"Usage: sapp card-read", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "Aliases: cat.", "sapp pull"}},
+		{"pull", []string{"Usage: sapp pull", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "PATH.part", "128 MiB", "Aliases: card-pull, get."}},
+		{"push", []string{"Usage: sapp push", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "128 MiB", "sapp activate", "Aliases: card-push, recv."}},
+		{"card-hash", []string{"Usage: sapp card-hash", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "byte_count", "Aliases: crc."}},
+		{"activate", []string{"Usage: sapp activate", "Flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "SAPPLED.BIN", "PARK.BIN", "FR_INVALID_NAME", "Aliases: card-activate."}},
+		{"status", []string{"Usage: sapp status", "Views:", "Flags:", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "--ep0", "build identity"}},
+		{"ver", []string{"Usage: sapp ver", "Forms and flags:", "Device behavior", "Output:", "Errors:", "Timing:", "Examples:", "view 4", "--ep0", "echo_nonce"}},
+		{"cancel", []string{"Usage: sapp cancel", "Flags:", "DETACHED", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "STALE", "--ep0 is NOT accepted", "job_serial"}},
+		{"batch", []string{"Usage: sapp batch", "Flags:", "Greedy-operand trap:", "Device behavior:", "Output:", "Errors:", "Timing:", "Examples:", "--next", "batch ver info --next", "batch ver --next info --next history"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.verb, func(t *testing.T) {
@@ -190,5 +190,108 @@ func TestProductionVerbManuals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEveryRegistryVerbHasDetailedManual(t *testing.T) {
+	for _, sp := range registry {
+		t.Run(sp.name, func(t *testing.T) {
+			if extra := verbManual(sp.name); extra == "" {
+				t.Fatalf("registry verb %q has no verbManual entry", sp.name)
+			}
+		})
+	}
+}
+
+func TestSubcommandHelpAndCriticalAuditFixes(t *testing.T) {
+	// Subcommand help pages resolve identically via `help ...` and `... --help`.
+	for _, tc := range []struct {
+		helpArgs []string
+		flagArgs []string
+		terms    []string
+	}{
+		{
+			[]string{"help", "history", "purge"},
+			[]string{"history", "purge", "--help"},
+			[]string{"Usage: sapp history purge", "SAPHIST2", "zero NOR writes", "discarded="},
+		},
+		{
+			[]string{"help", "history", "clear"},
+			[]string{"history", "clear", "--help"},
+			[]string{"Usage: sapp history purge", "history clear"},
+		},
+		{
+			[]string{"help", "flash", "eg"},
+			[]string{"flash", "eg", "--help"},
+			[]string{"Usage: sapp flash eg <image_name>", "--upload --in PATH", "purges the private NAND revert history"},
+		},
+		{
+			[]string{"help", "flash", "--check", "eg"},
+			[]string{"flash", "--check", "eg", "--help"},
+			[]string{"Usage: sapp flash --check eg <image_name>", "subops 7/8/9", "without writing"},
+		},
+		{
+			[]string{"help", "flash", "--force", "eg"},
+			[]string{"flash", "--force", "eg", "--help"},
+			[]string{"Usage: sapp flash --force eg <image_name>", "--upload --in PATH", "subops 10/11/12", "WITHOUT pre-flash input validation"},
+		},
+		{
+			[]string{"help", "flash", "--force", "both"},
+			[]string{"flash", "--force", "both", "--help"},
+			[]string{"Usage: sapp flash --force both <eg_name> <li_name>", "view3.force=true"},
+		},
+	} {
+		hPage := requestedPage(t, tc.helpArgs...)
+		fPage := requestedPage(t, tc.flagArgs...)
+		if hPage != fPage {
+			t.Fatalf("%v vs %v: help pages differ", tc.helpArgs, tc.flagArgs)
+		}
+		for _, term := range tc.terms {
+			if !strings.Contains(hPage, term) {
+				t.Errorf("%v missing %q", tc.helpArgs, term)
+			}
+		}
+	}
+
+	// flash top-level help must NOT advertise --upload for `flash both` and MUST advertise it for `flash --force eg/li`.
+	flashPage := requestedPage(t, "help", "flash")
+	if strings.Contains(flashPage, "sapp flash both <eg_name> [<li_name>] --upload") {
+		t.Error("flash help falsely advertises --upload for flash both")
+	}
+	for _, want := range []string{
+		"sapp flash --force eg [<image_name>] --upload --in PATH",
+		"sapp flash --force li [<image_name>] --upload --in PATH",
+		"sapp flash --force both <eg_name> <li_name>",
+	} {
+		if !strings.Contains(flashPage, want) {
+			t.Errorf("flash help missing %q", want)
+		}
+	}
+
+	// Critical dev-verb audit fixes must remain documented.
+	for _, tc := range []struct {
+		verb  string
+		terms []string
+	}{
+		{"mem-read", []string{"default 256", "4 to 1024", "4-byte-aligned"}},
+		{"mem-write", []string{"4-byte-aligned", "readback", "NO address protection"}},
+		{"nor-program", []string{"1->0 bit clearing", "ALWAYS rejected", "--no-confirm", "sapp nor-program <flash_off> --no-confirm --in PATH"}},
+		{"nor-write-inline", []string{"ERASES THE ENTIRE NOR ERASE UNIT", "0xFF", "sapp nor-write-inline <flash_off> --no-confirm --in PATH"}},
+		{"nor-write-stream", []string{"ERASES THE ENTIRE NOR ERASE UNIT", "0xFF", "sapp nor-write-stream <flash_off> --no-confirm --in PATH"}},
+		{"nor-push", []string{"MANDATORY post-write rule", "sapp nor-push <flash_off> --no-confirm --in PATH"}},
+		{"nor-erase", []string{"0..1023", "0..2047", "sapp nor-erase <unit_index> --no-confirm"}},
+		{"nand-write", []string{"UNROUTED on current Milestone N builds"}},
+		{"nand-erase", []string{"UNROUTED on current Milestone N builds"}},
+		{"nand-lwrite", []string{"UNROUTED on current Milestone N builds"}},
+		{"nand-ldiscard", []string{"UNROUTED on current Milestone N builds"}},
+		{"inp-init", []string{"Milestone C2 research builds only"}},
+		{"history", []string{"sapp history purge", "sapp history clear", "only purge/clear accepted"}},
+	} {
+		page := requestedPage(t, "help", tc.verb)
+		for _, term := range tc.terms {
+			if !strings.Contains(page, term) {
+				t.Errorf("%s help missing %q", tc.verb, term)
+			}
+		}
 	}
 }

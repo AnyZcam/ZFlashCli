@@ -123,13 +123,17 @@ func view1Fields(b []byte) map[string]any {
 	for i := range regions {
 		regions[i] = [2]uint32{le.Uint32(b[136+8*i:]), le.Uint32(b[140+8*i:])}
 	}
-	return map[string]any{
+	m := map[string]any{
 		"u64": u64, "u32": u32, "u8": u8,
 		"transaction":    hex.EncodeToString(b[88:104]),
 		"forward_sha256": hex.EncodeToString(b[104:136]),
 		"regions":        regions,
 		"name":           cstr(b[160:416]),
 	}
+	if p := lookupModelCompatID(u32[10]); p != nil {
+		m["model_name"] = p.Name
+	}
+	return m
 }
 
 // view2Fields: the 200-byte INFO view.
@@ -273,6 +277,7 @@ func (v view3) fields() map[string]any {
 		"active":           v.Flags&1 != 0,
 		"touched":          v.Flags&2 != 0,
 		"cancel_requested": v.Flags&4 != 0,
+		"force":            v.Flags&8 != 0,
 		"job_serial":       v.JobSerial,
 		"job_generation":   v.OriginGen,
 		"origin_id":        v.OriginReq,

@@ -71,14 +71,14 @@ func TestView4DecodeAndEp0Path(t *testing.T) {
 	)
 
 	// Dirty build with dev_extract + wcid.
-	rawDirty := makeView4Bytes(1, 1|2|4|8|32, 1, epoch, gitHex, inputsHex, utcISO, "M1")
+	rawDirty := makeView4Bytes(1, 1|2|4|8|32, 1, epoch, gitHex, inputsHex, utcISO, "ZR")
 	m, err := viewFields(4, rawDirty)
 	if err != nil {
 		t.Fatalf("viewFields(4) dirty: %v", err)
 	}
 	if m["view"] != uint8(4) || m["dirty"] != true || m["git_valid"] != true || m["inputs_valid"] != true ||
 		m["dev_extract"] != true || m["text_shell"] != false || m["wcid"] != true ||
-		m["model"] != "M1" || m["profile_name"] != "N" ||
+		m["model"] != "ZR" || m["profile_name"] != "N" ||
 		m["git_hash"] != gitHex || m["git_short"] != "01234567+dirty" ||
 		m["inputs_hash"] != inputsHex || m["inputs_short"] != "fedcba98" ||
 		m["build_utc"] != utcISO || m["build_utc_epoch"] != epoch {
@@ -86,18 +86,18 @@ func TestView4DecodeAndEp0Path(t *testing.T) {
 	}
 
 	// Clean build (dirty=false) with empty utc_iso exercises epoch fallback formatting.
-	rawClean := makeView4Bytes(1, 2|4, 2, epoch, gitHex, inputsHex, "", "M1")
+	rawClean := makeView4Bytes(1, 2|4, 2, epoch, gitHex, inputsHex, "", "Z8")
 	mc, err := viewFields(4, rawClean)
 	if err != nil {
 		t.Fatalf("viewFields(4) clean: %v", err)
 	}
 	if mc["dirty"] != false || mc["git_short"] != "01234567" || mc["profile_name"] != "C2" ||
-		mc["model"] != "M1" || mc["build_utc"] != utcISO {
+		mc["model"] != "Z8" || mc["build_utc"] != utcISO {
 		t.Fatalf("unexpected view4 clean fields: %+v", mc)
 	}
 
 	// Untracked / unknown git state (git_valid=false).
-	rawUnknown := makeView4Bytes(1, 1, 3, 0, "", "", "1970-01-01T00:00:00Z", "M1")
+	rawUnknown := makeView4Bytes(1, 1, 3, 0, "", "", "1970-01-01T00:00:00Z", "Z6III")
 	mu, err := viewFields(4, rawUnknown)
 	if err != nil {
 		t.Fatalf("viewFields(4) unknown: %v", err)
@@ -106,17 +106,29 @@ func TestView4DecodeAndEp0Path(t *testing.T) {
 		t.Fatalf("unexpected view4 unknown fields: %+v", mu)
 	}
 
-	// Release-stamped publish build (flags bit 6 set, git_valid=false, dirty=false).
-	rawRel := makeView4Bytes(1, 4|64, 1, 1796256000, "", inputsHex, "2026-12-03T00:00:00Z", "M1")
-	copy(rawRel[16:36], "ZFlashCore 0.1.0")
-	mr, err := viewFields(4, rawRel)
-	if err != nil {
-		t.Fatalf("viewFields(4) release: %v", err)
-	}
-	if mr["release"] != true || mr["product"] != "ZFlashCore" || mr["version"] != "0.1.0" ||
-		mr["model"] != "M1" || mr["build_date"] != "2026-12-03" || mr["dirty"] != false ||
-		mr["git_short"] != "" || mr["inputs_short"] != "fedcba98" {
-		t.Fatalf("unexpected view4 release fields: %+v", mr)
+	// Release-stamped publish builds (flags bit 6 set, git_valid=false, dirty=false)
+	// for ZR (M1), Z8 (M2), Z6III (M3), Zf (M4), Z5II (M5), and Z9 (M7).
+	for _, tc := range []struct {
+		model, label, product, version string
+	}{
+		{"M1", "ZFlashCore 0.1.0", "ZFlashCore", "0.1.0"},
+		{"M2", "ZFlashCore 0.2.0", "ZFlashCore", "0.2.0"},
+		{"M3", "ZFlashCore 0.3.0", "ZFlashCore", "0.3.0"},
+		{"M4", "ZFlashCore 0.4.0", "ZFlashCore", "0.4.0"},
+		{"M5", "ZFlashCore 0.5.0", "ZFlashCore", "0.5.0"},
+		{"M7", "ZFlashCore 0.7.0", "ZFlashCore", "0.7.0"},
+	} {
+		rawRel := makeView4Bytes(1, 4|64, 1, 1796256000, "", inputsHex, "2026-12-03T00:00:00Z", tc.model)
+		copy(rawRel[16:36], tc.label)
+		mr, err := viewFields(4, rawRel)
+		if err != nil {
+			t.Fatalf("viewFields(4) release %s: %v", tc.model, err)
+		}
+		if mr["release"] != true || mr["product"] != tc.product || mr["version"] != tc.version ||
+			mr["model"] != tc.model || mr["build_date"] != "2026-12-03" || mr["dirty"] != false ||
+			mr["git_short"] != "" || mr["inputs_short"] != "fedcba98" {
+			t.Fatalf("unexpected view4 release fields (%s): %+v", tc.model, mr)
+		}
 	}
 
 	// Truncated view 4 rejected.
@@ -124,7 +136,7 @@ func TestView4DecodeAndEp0Path(t *testing.T) {
 		t.Fatal("truncated view 4 accepted")
 	}
 
-	// Direct EP0 result path for `zfc ver --ep0`.
+	// Direct EP0 result path for `sapp ver --ep0`.
 	c, _ := parseCommand([]string{"ver", "--ep0"})
 	r := ep0ViewResult(c, func(view uint16, n int) ([]byte, error) {
 		if view != 4 || n != view4Len {
@@ -162,7 +174,7 @@ func newVerTestSession(t *testing.T) (*session, io.ReadWriter) {
 		out:    &output{stdout: io.Discard, stderr: io.Discard},
 		tty:    tty,
 		ep:     ep,
-		hello:  &helloInfo{Version: 1, MaxRx: 303, MaxTx: 1036, Ops: ops, Model: "M1", Build: "test"},
+		hello:  &helloInfo{Version: 1, MaxRx: 303, MaxTx: 1036, Ops: ops, Model: "ZR", Build: "test"},
 		nextID: 1,
 		rx:     make(chan rxEvent, 16),
 		sigs:   make(chan os.Signal, 1),
@@ -182,7 +194,7 @@ func TestVerLiveSessionAndLegacyFallback(t *testing.T) {
 	// 1) New firmware responds directly to STATUS(4) in a single frame.
 	t.Run("view4_fast_path", func(t *testing.T) {
 		s, peer := newVerTestSession(t)
-		raw4 := makeView4Bytes(1, 2|4, 1, epochSec, gitHex, inputsHex, utcISO, "M1")
+		raw4 := makeView4Bytes(1, 2|4, 1, epochSec, gitHex, inputsHex, utcISO, "ZR")
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -229,7 +241,7 @@ func TestVerLiveSessionAndLegacyFallback(t *testing.T) {
 				t.Errorf("want legacy ver 0x10 fallback, got 0x%02x", op2)
 				return
 			}
-			txtPay := append(s.ep.put(nil), []byte("ZFlashCore model=M1 build=legacy\r\n")...)
+			txtPay := append(s.ep.put(nil), []byte("sappOS model=ZR build=legacy\r\n")...)
 			peer.Write(encodeFrame(kindTEXT, 0, id2, txtPay))
 			finOKPay := append(s.ep.put(nil), 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 			peer.Write(encodeFrame(kindFIN, finOK, id2, finOKPay))
@@ -238,7 +250,7 @@ func TestVerLiveSessionAndLegacyFallback(t *testing.T) {
 		prepare(c, s.cfg, s.sigs)
 		r := s.run(c)
 		<-done
-		if r.Exit != exitOK || r.Text == nil || *r.Text != "ZFlashCore model=M1 build=legacy\r\n" {
+		if r.Exit != exitOK || r.Text == nil || *r.Text != "sappOS model=ZR build=legacy\r\n" {
 			t.Fatalf("unexpected fallback ver result: %+v", r)
 		}
 	})

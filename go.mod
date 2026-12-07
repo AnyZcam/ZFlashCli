@@ -1,4 +1,4 @@
-module zfc
+module ZFlashCli
 
 go 1.21
 

@@ -8,12 +8,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -60,6 +62,7 @@ type session struct {
 	rxCount   atomic.Int64 // bytes read from the tty (handshake bookkeeping)
 	ep        epoch
 	hello     *helloInfo
+	model     *modelProfile
 	nextID    uint32
 	rx        chan rxEvent
 	ep0       *ep0Dev
@@ -94,6 +97,16 @@ func (s *session) gotSignal() bool {
 	}
 }
 
+func (s *session) modelProfile() *modelProfile {
+	if s.model != nil {
+		return s.model
+	}
+	if s.hello != nil {
+		return lookupModel(s.hello.Model)
+	}
+	return nil
+}
+
 // ---- connect ----
 
 func connect(cfg *config, out *output, sigs <-chan os.Signal) (*session, *failure) {
@@ -107,8 +120,13 @@ func connect(cfg *config, out *output, sigs <-chan os.Signal) (*session, *failur
 		s.close()
 		return nil, f
 	}
-	out.diag("hello", "generation", s.ep.gen, "version", s.hello.Version, "dev", s.hello.Dev,
-		"text", s.hello.Text, "model", s.hello.Model, "build", s.hello.Build, "ms", time.Since(start).Milliseconds())
+	kv := []any{"generation", s.ep.gen, "version", s.hello.Version, "dev", s.hello.Dev,
+		"text", s.hello.Text, "model", s.hello.Model}
+	if p := s.modelProfile(); p != nil {
+		kv = append(kv, "nor_unit_bytes", p.NORUnitBytes)
+	}
+	kv = append(kv, "build", s.hello.Build, "ms", time.Since(start).Milliseconds())
+	out.diag("hello", kv...)
 	return s, nil
 }
 
@@ -165,7 +183,7 @@ func (s *session) acquireLock(deadline time.Time) *failure {
 		case <-timer.C:
 			msg := "another process holds %s"
 			if supportsEP0 {
-				msg += " (use `zfc status --ep0` to observe it)"
+				msg += " (use `sapp status --ep0` to observe it)"
 			}
 			return fail(exitTimeout, "busy", msg, lockPathFor(s.cfg))
 		case <-s.sigs:
@@ -332,7 +350,7 @@ func (s *session) awaitHello(nonce uint64, until time.Time) (ok bool, f *failure
 			if h.Version != 1 {
 				return false, fail(exitTransport, "protocol", "device negotiated SAP1 version %d", h.Version), ""
 			}
-			s.ep, s.hello, s.nextID = e, h, 1
+			s.ep, s.hello, s.model, s.nextID = e, h, lookupModel(h.Model), 1
 			return true, nil, ""
 		case finVersion:
 			rng := hex.EncodeToString(body)
@@ -424,7 +442,7 @@ func (s *session) reader(br *bufio.Reader, rx chan<- rxEvent, ep epoch) {
 		if !ok || e != ep {
 			continue
 		}
-		rd, err := parseReady(body)
+		rd, err := parseReadyForModel(body, s.modelProfile())
 		if err != nil || rd.Dir != dirToHost {
 			continue // main rejects an invalid READY and ends the epoch
 		}
@@ -517,9 +535,14 @@ type reqState struct {
 	intr       int
 	intrAt     time.Time
 	wantCancel bool
-	sink       *sinkFile
-	published  bool
-	data       map[string]any
+	sink          *sinkFile
+	published     bool
+	data          map[string]any
+	flashTextPos  int
+	flashVerifyIn string
+	flashPct      int
+	flashPctValid bool
+	flashDoneSent bool
 }
 
 func newResult(c *command) *result {
@@ -540,9 +563,13 @@ func (s *session) run(c *command) *result {
 		code := finOK
 		r.Result, r.Code, r.Sent = "OK", &code, true
 		h := s.hello
-		r.Data = map[string]any{"version": h.Version, "dev": h.Dev, "text": h.Text,
+		data := map[string]any{"version": h.Version, "dev": h.Dev, "text": h.Text,
 			"mutation_policy": h.MutationPolicy, "max_rx": h.MaxRx, "max_tx": h.MaxTx,
 			"generation": s.ep.gen, "model": h.Model, "build": h.Build, "ops": h.opList()}
+		if p := s.modelProfile(); p != nil {
+			data["profile"] = p.fields()
+		}
+		r.Data = data
 		return r
 	}
 	r := s.execute(c)
@@ -735,6 +762,7 @@ func (s *session) onEvent(st *reqState, ev rxEvent, txDone chan<- txEnd) {
 			st.textLost += len(body)
 		} else {
 			st.text = append(st.text, body...)
+			s.consumeFlashText(st, st.last)
 		}
 	case kindRESP:
 		s.onResp(st, f.code, body, txDone)
@@ -785,7 +813,7 @@ func (s *session) onResp(st *reqState, code uint8, body []byte, txDone chan<- tx
 		st.last = now
 		s.onChallenge(st, ch)
 	case respREADY:
-		rd, err := parseReady(body)
+		rd, err := parseReadyForModel(body, s.modelProfile())
 		if err != nil {
 			s.abandon(st, exitTransport, "protocol", "%v", err)
 			return
@@ -1347,7 +1375,146 @@ func (s *session) giveUp(st *reqState, format string, a ...any) {
 	} else {
 		s.fault(st, exitInterrupted, "interrupted", format, a...)
 	}
-	st.recover = false // the caller asked to stop; it can run `zfc status`
+	st.recover = false // the caller asked to stop; it can run `sapp status`
+}
+
+func ratioPct(done, total uint32) int {
+	if total == 0 || total == 0xffffffff {
+		return -1
+	}
+	if done >= total {
+		return 100
+	}
+	return int((uint64(done) * 100) / uint64(total))
+}
+
+func flashLegBytes(l flashLeg) (done, total uint64) {
+	if l.UnitsTotal == 0 || l.StepTotal == 0 || l.StepTotal == 0xffffffff {
+		return 0, 0
+	}
+	total = uint64(l.UnitsTotal) * uint64(l.StepTotal)
+	done = uint64(l.UnitsDone) * uint64(l.StepTotal)
+	if l.UnitsDone < l.UnitsTotal {
+		sd := l.StepDone
+		if sd > l.StepTotal {
+			sd = l.StepTotal
+		}
+		done += uint64(sd)
+	}
+	if done > total {
+		done = total
+	}
+	return done, total
+}
+
+func flashProgressPct(st *reqState) int {
+	var done, total uint64
+	if st.hasLegs {
+		ld, lt := flashLegBytes(st.legs.LI)
+		ed, et := flashLegBytes(st.legs.EG)
+		done, total = ld+ed, lt+et
+	}
+	if total == 0 && st.progSrc != "" && st.prog.total > 0 && st.prog.total != 0xffffffff {
+		stepTotal := st.prog.stepTotal
+		if stepTotal > 0 && stepTotal != 0xffffffff {
+			total = uint64(st.prog.total) * uint64(stepTotal)
+			done = uint64(st.prog.done) * uint64(stepTotal)
+			if st.prog.done < st.prog.total {
+				sd := st.prog.stepDone
+				if sd > stepTotal {
+					sd = stepTotal
+				}
+				done += uint64(sd)
+			}
+			if done > total {
+				done = total
+			}
+		} else {
+			done, total = uint64(st.prog.done), uint64(st.prog.total)
+		}
+	}
+	if total == 0 {
+		return -1
+	}
+	pct := int((done * 100) / total)
+	if pct > 100 {
+		pct = 100
+	}
+	if st.flashPctValid && pct < st.flashPct {
+		pct = st.flashPct
+	}
+	st.flashPct, st.flashPctValid = pct, true
+	return pct
+}
+
+func (s *session) emitFlashStage(st *reqState, now time.Time, stage, status string, pct int, msg string, extra ...any) {
+	if s.cfg.noProgress {
+		return
+	}
+	kv := []any{"id", st.fg, "op", st.c.name, "src", "device", "stage", stage, "status", status}
+	if pct >= 0 {
+		kv = append(kv, "pct", pct)
+	}
+	kv = append(kv, extra...)
+	kv = append(kv, "msg", msg, "ms", now.Sub(st.start).Milliseconds())
+	s.out.diag("progress", kv...)
+}
+
+func (s *session) consumeFlashText(st *reqState, now time.Time) {
+	isFlash, isForce := st.c.isFlashFile()
+	if !isFlash {
+		return
+	}
+	for {
+		rem := st.text[st.flashTextPos:]
+		nl := bytes.IndexByte(rem, '\n')
+		if nl < 0 {
+			return
+		}
+		line := strings.TrimSpace(string(rem[:nl]))
+		st.flashTextPos += nl + 1
+		if line == "" {
+			continue
+		}
+		switch {
+		case !isForce && strings.HasPrefix(line, "FLASH stage=verify input="):
+			rest := strings.TrimPrefix(line, "FLASH stage=verify input=")
+			name, _, _ := strings.Cut(rest, " status=")
+			st.flashVerifyIn = name
+			s.emitFlashStage(st, now, "verify", "running", 0, "verifying input "+name, "input", name)
+		case !isForce && strings.HasPrefix(line, "check "):
+			rest := strings.TrimPrefix(line, "check ")
+			if name, _, ok := strings.Cut(rest, " valid "); ok {
+				st.flashVerifyIn = name
+				s.emitFlashStage(st, now, "verify", "good", 100, "verifying input "+name+" -> good", "input", name)
+			} else if name, reason, ok := strings.Cut(rest, " invalid "); ok {
+				st.flashVerifyIn = name
+				s.emitFlashStage(st, now, "verify", "error", -1, "verifying input "+name+" -> error: "+reason, "input", name, "detail", reason)
+			}
+		case strings.HasPrefix(line, "FLASH stage=flash status=done"):
+			st.flashDoneSent = true
+			st.flashPct, st.flashPctValid = 100, true
+			s.emitFlashStage(st, now, "flash", "done", 100, "flash done")
+		case !isForce && strings.HasPrefix(line, "FLASH stage=purge status=start"):
+			s.emitFlashStage(st, now, "purge", "running", 0, "purging revert history")
+		case !isForce && strings.HasPrefix(line, "FLASH stage=purge status=done"):
+			var discarded uint64
+			if _, hexVal, ok := strings.Cut(line, " discarded="); ok {
+				hexVal, _, _ = strings.Cut(hexVal, " ")
+				discarded, _ = strconv.ParseUint(hexVal, 16, 32)
+			}
+			s.emitFlashStage(st, now, "purge", "done", 100, "purge done", "discarded", discarded)
+		case strings.HasPrefix(line, "FLASH stage="):
+			rest := strings.TrimPrefix(line, "FLASH stage=")
+			stage, tail, ok := strings.Cut(rest, " status=error detail=")
+			if ok {
+				if isForce && stage != "flash" {
+					continue
+				}
+				s.emitFlashStage(st, now, stage, "error", -1, "error: "+tail, "detail", tail)
+			}
+		}
+	}
 }
 
 func (s *session) progressRecord(st *reqState, now time.Time) {
@@ -1358,6 +1525,10 @@ func (s *session) progressRecord(st *reqState, now time.Time) {
 	if st.prog == st.shown && host == st.shownHost &&
 		st.hasLegs == st.shownHasL && (!st.hasLegs || st.legs == st.shownLegs) {
 		return
+	}
+	isFlash, isForce := st.c.isFlashFile()
+	if isFlash && isForce && st.progSrc != "" && (st.prog.activity == 3 || st.prog.activity == 10) {
+		return // --force emits flashing progress + done only (no verify or purge stage)
 	}
 	st.shown, st.shownHost, st.shownAt = st.prog, host, now
 	st.shownLegs, st.shownHasL = st.legs, st.hasLegs
@@ -1374,6 +1545,39 @@ func (s *session) progressRecord(st *reqState, now time.Time) {
 		kv = append(kv, "activity", enumName(activityNames, p.activity), "unit", enumName(unitNames, p.unit),
 			"done", p.done, "total", p.total, "step_done", p.stepDone, "step_total", p.stepTotal,
 			"page_errors", p.pageErrors)
+	}
+	if isFlash {
+		switch {
+		case !isForce && st.progSrc != "" && st.prog.activity == 3:
+			pct := ratioPct(st.prog.stepDone, st.prog.stepTotal)
+			msg := "verifying input"
+			if st.flashVerifyIn != "" {
+				msg = "verifying input " + st.flashVerifyIn
+			}
+			kv = append(kv, "stage", "verify", "status", "running")
+			if pct >= 0 {
+				kv = append(kv, "pct", pct)
+			}
+			if st.flashVerifyIn != "" {
+				kv = append(kv, "input", st.flashVerifyIn)
+			}
+			kv = append(kv, "msg", msg)
+		case (st.progSrc != "" && (st.prog.activity == 7 || st.prog.activity == 8)) || st.hasLegs:
+			pct := flashProgressPct(st)
+			kv = append(kv, "stage", "flash", "status", "running")
+			if pct >= 0 {
+				kv = append(kv, "pct", pct, "msg", fmt.Sprintf("flashing progress: %d%%", pct))
+			} else {
+				kv = append(kv, "msg", "flashing progress")
+			}
+		case !isForce && st.progSrc != "" && st.prog.activity == 10:
+			pct := ratioPct(st.prog.stepDone, st.prog.stepTotal)
+			kv = append(kv, "stage", "purge", "status", "running")
+			if pct >= 0 {
+				kv = append(kv, "pct", pct)
+			}
+			kv = append(kv, "msg", "purging revert history")
+		}
 	}
 	if st.hasLegs {
 		kv = append(kv, "mode", enumName(flashModeNames, st.legs.Mode),

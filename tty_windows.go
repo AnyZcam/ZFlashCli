@@ -224,7 +224,7 @@ func defaultLockPath(tty string) string {
 	if err != nil {
 		name = "invalid-port"
 	}
-	return filepath.Join(os.TempDir(), "zfc-"+name+".lock")
+	return filepath.Join(os.TempDir(), "sapp-"+name+".lock")
 }
 func openLockFile(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)

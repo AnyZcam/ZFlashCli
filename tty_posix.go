@@ -47,7 +47,7 @@ func defaultLockPath(tty string) string {
 		}
 		return r
 	}, name)
-	return filepath.Join(os.TempDir(), "zfc-"+name+".lock")
+	return filepath.Join(os.TempDir(), "sapp-"+name+".lock")
 }
 
 func openLockFile(path string) (*os.File, error) {

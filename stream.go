@@ -291,7 +291,7 @@ func (s *session) pullBody(br *bufio.Reader, id uint16, rd readyInfo, plan *pull
 	if rd.Format == fmtRaw {
 		end = copyRawPull(w, br, rd, plan, ep, min(100*time.Millisecond, s.cfg.idleTimeout/4))
 	} else {
-		end = copyNative(w, br, id, ep, rd)
+		end = copyNativeForModel(w, br, id, ep, rd, s.modelProfile())
 	}
 	end.crc = h.Sum32()
 	if sw.err != nil {
@@ -314,10 +314,7 @@ const (
 )
 
 func ndpStride(format uint8) int {
-	if format == fmtPhysical {
-		return 2088
-	}
-	return 2064
+	return (*modelProfile)(nil).ndpStride(format)
 }
 
 func nativeWireBytes(pages uint32, stride int) uint64 {
@@ -325,14 +322,20 @@ func nativeWireBytes(pages uint32, stride int) uint64 {
 	return ndpHdr*f + ndpOpen + ndpClose + uint64(pages)*uint64(stride)
 }
 
-// copyNative streams one NDP2 body to w. Frame sizes follow from the READY
-// page count; the only layout assumption is where the header CRC sits
-// (bytes 60..63, after the 60 bytes it covers). An early native footer is
-// recognised by what must follow it: this request's SAP1 FIN, checked with
-// its header CRC and full session prefix, at a record boundary. The probe
-// only peeks bytes that exist in either case, so it never blocks the stream.
+// copyNative streams one NDP2 body to w using default NAND page geometry.
 func copyNative(w io.Writer, br *bufio.Reader, id uint16, ep epoch, rd readyInfo) bodyEnd {
-	stride := ndpStride(rd.Format)
+	return copyNativeForModel(w, br, id, ep, rd, nil)
+}
+
+// copyNativeForModel streams one NDP2 body to w using the model profile's
+// page stride. Frame sizes follow from the READY page count; the only layout
+// assumption is where the header CRC sits (bytes 60..63, after the 60 bytes
+// it covers). An early native footer is recognised by what must follow it:
+// this request's SAP1 FIN, checked with its header CRC and full session
+// prefix, at a record boundary. The probe only peeks bytes that exist in
+// either case, so it never blocks the stream.
+func copyNativeForModel(w io.Writer, br *bufio.Reader, id uint16, ep epoch, rd readyInfo, model *modelProfile) bodyEnd {
+	stride := model.ndpStride(rd.Format)
 	var n int64
 	emit := func(size int) error {
 		h, err := br.Peek(ndpHdr)

@@ -387,3 +387,572 @@ func TestPatchInstallAndRevertDualLegProgressStream(t *testing.T) {
 		})
 	}
 }
+
+// TestZ8FlashLegs64KiBGeometry exercises STATUS view 3 decoding and progress
+// records for Z8 geometry: 64 KiB NOR erase units (step_total=65536), EG base
+// unit 22 (danger units 0..21), ~1249 EG units, and ~7726 LI pages across
+// flash both (parallel and sequential fallback), plugin install, and revert.
+func TestZ8FlashLegs64KiBGeometry(t *testing.T) {
+	z8 := lookupModel("Z8")
+	if z8 == nil {
+		t.Fatal("Z8 profile missing")
+	}
+	egUnitBytes := z8.NORUnitBytes
+	egBaseUnit := z8.norEGBaseUnit()
+	egUnitsTotal := z8.norUnitsForBytes(0x4e0495d) // Z8 V3.11 EG length -> 1249 units
+	liUnitsTotal := z8.nandPagesForBytes(0xf17000) // Z8 V3.11 LI length -> 7726 pages
+	if egUnitBytes != 65536 || egBaseUnit != 22 || egUnitsTotal != 1249 || liUnitsTotal != 7726 {
+		t.Fatalf("unexpected Z8 derived geometry: unit=%d base=%d eg=%d li=%d",
+			egUnitBytes, egBaseUnit, egUnitsTotal, liUnitsTotal)
+	}
+
+	// 1) Decode view 3 with Z8 64 KiB step_total and base unit 22+.
+	v3 := view3{
+		Schema: 1, Kind: 5, Mode: 2, Flags: 0x03, // sequential mode fallback
+		JobSerial: 19, OriginGen: 4, OriginReq: 2, Activity: 7, Result: 0,
+		LI: flashLeg{
+			UnitsDone: liUnitsTotal, UnitsTotal: liUnitsTotal, Unit: liUnitsTotal - 1,
+			StepDone: z8.NANDPageBytes, StepTotal: z8.NANDPageBytes, Attempt: 1, Phase: 6, State: 2, Touched: 1,
+		},
+		EG: flashLeg{
+			UnitsDone: 40, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 40,
+			StepDone: egUnitBytes / 2, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1,
+		},
+	}
+	m, err := viewFields(3, encodeView3(v3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["mode_name"] != "sequential" || m["kind_name"] != "file_both" {
+		t.Fatalf("Z8 view3 header: %+v", m)
+	}
+	eg := m["eg"].(map[string]any)
+	li := m["li"].(map[string]any)
+	if eg["unit"] != uint32(62) || eg["units_total"] != uint32(1249) ||
+		eg["step_done"] != uint32(32768) || eg["step_total"] != uint32(65536) || eg["phase_name"] != "program" {
+		t.Fatalf("Z8 view3 eg: %+v", eg)
+	}
+	if li["units_done"] != uint32(7726) || li["units_total"] != uint32(7726) || li["step_total"] != uint32(2048) {
+		t.Fatalf("Z8 view3 li: %+v", li)
+	}
+
+	// 2) Dual-leg progress stream on a Z8 session for flash both, install, and revert.
+	for _, tc := range []struct {
+		name string
+		argv []string
+		op   uint8
+		kind uint8
+		mode uint8
+	}{
+		{"z8_flash_both_sequential", []string{"flash", "both", "EG2070.BIN", "LI2070.BIN"}, opFlash, 5, 2},
+		{"z8_flash_both_parallel", []string{"flash", "both", "EG2070.BIN", "LI2070.BIN"}, opFlash, 5, 1},
+		{"z8_install", []string{"install", "z8-demo.zplugin"}, 0x15, 6, 1},
+		{"z8_revert", []string{"revert"}, 0x16, 7, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			ep := epoch{gen: 12, nonce: testNonce}
+			s := &session{
+				cfg:   &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute},
+				out:   &output{stderr: &stderr},
+				ep:    ep,
+				hello: &helloInfo{Version: 1, Model: "Z8", Build: "z8-test"},
+				model: z8,
+			}
+			c, err := parseCommand(tc.argv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := prepare(c, s.cfg, nil); f != nil {
+				t.Fatal(f)
+			}
+			if !c.wantsFlashLegs() {
+				t.Fatalf("%s must enable view3 leg polling", tc.name)
+			}
+			t0 := time.Now()
+			st := &reqState{c: c, r: newResult(c), fg: 3, start: t0, last: t0}
+			s.onSnapshot(st, encodeView0(12, 12, 8, 3, tc.op, 7, 0, 1, 32768, egUnitBytes, 100, egUnitsTotal+liUnitsTotal), "ep0")
+			s.onLegSnapshot(st, encodeView3(view3{
+				Schema: 1, Kind: tc.kind, Mode: tc.mode, Flags: 0x03,
+				JobSerial: 8, OriginGen: 12, OriginReq: 3, Activity: 7,
+				LI: flashLeg{UnitsDone: 90, UnitsTotal: liUnitsTotal, Unit: 90, StepDone: 2048, StepTotal: 2048, Attempt: 1, Phase: 6, State: 1, Touched: 1},
+				EG: flashLeg{UnitsDone: 10, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 10, StepDone: 32768, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1},
+			}), "ep0")
+			s.progressRecord(st, t0.Add(2*time.Second))
+
+			var rec map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &rec); err != nil {
+				t.Fatalf("unmarshal progress: %v (%s)", err, stderr.String())
+			}
+			gotEG := rec["eg"].(map[string]any)
+			gotLI := rec["li"].(map[string]any)
+			if gotEG["unit"].(float64) != float64(egBaseUnit+10) ||
+				gotEG["step_total"].(float64) != float64(egUnitBytes) ||
+				gotEG["units_total"].(float64) != float64(egUnitsTotal) ||
+				gotLI["units_total"].(float64) != float64(liUnitsTotal) {
+				t.Fatalf("unexpected Z8 progress legs: %s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestZ6IIIFlashLegs128KiBGeometry exercises STATUS view 3 decoding and
+// progress records for Z6III geometry: 128 KiB NOR erase units, EG base unit
+// 11 (boot u0..10, tail u716..1023), 678 EG units (C2.00 0x54b719d), and 13374
+// LI pages (C2.00 0x1a1f000) across flash both parallel and sequential fallback.
+func TestZ6IIIFlashLegs128KiBGeometry(t *testing.T) {
+	z6 := lookupModel("Z6III")
+	if z6 == nil {
+		t.Fatal("Z6III profile missing")
+	}
+	egUnitBytes := z6.NORUnitBytes
+	egBaseUnit := z6.norEGBaseUnit()
+	egUnitsTotal := z6.norUnitsForBytes(0x54b719d) // Z6III C2.00 EG length -> 678 units
+	liUnitsTotal := z6.nandPagesForBytes(0x1a1f000) // Z6III C2.00 LI length -> 13374 pages
+	if egUnitBytes != 131072 || egBaseUnit != 11 || egUnitsTotal != 678 || liUnitsTotal != 13374 {
+		t.Fatalf("unexpected Z6III derived geometry: unit=%d base=%d eg=%d li=%d",
+			egUnitBytes, egBaseUnit, egUnitsTotal, liUnitsTotal)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		mode     uint8
+		modeName string
+	}{
+		{"z6iii_flash_both_parallel", 1, "parallel"},
+		{"z6iii_flash_both_sequential", 2, "sequential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			ep := epoch{gen: 15, nonce: testNonce}
+			s := &session{
+				cfg:   &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute},
+				out:   &output{stderr: &stderr},
+				ep:    ep,
+				hello: &helloInfo{Version: 1, Model: "Z6III", Build: "z6iii-test"},
+				model: z6,
+			}
+			c, err := parseCommand([]string{"flash", "both", "eg2010_0200i1.bi", "li2010_0201i0.bi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := prepare(c, s.cfg, nil); f != nil {
+				t.Fatal(f)
+			}
+			t0 := time.Now()
+			st := &reqState{c: c, r: newResult(c), fg: 4, start: t0, last: t0}
+			s.onSnapshot(st, encodeView0(15, 15, 9, 4, opFlash, 7, 0, 1, 65536, egUnitBytes, 120, egUnitsTotal+liUnitsTotal), "ep0")
+			s.onLegSnapshot(st, encodeView3(view3{
+				Schema: 1, Kind: 5, Mode: tc.mode, Flags: 0x03,
+				JobSerial: 9, OriginGen: 15, OriginReq: 4, Activity: 7,
+				LI: flashLeg{UnitsDone: 100, UnitsTotal: liUnitsTotal, Unit: 100, StepDone: 2048, StepTotal: 2048, Attempt: 1, Phase: 6, State: 1, Touched: 1},
+				EG: flashLeg{UnitsDone: 20, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 20, StepDone: 65536, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1},
+			}), "ep0")
+			s.progressRecord(st, t0.Add(2*time.Second))
+
+			var rec map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &rec); err != nil {
+				t.Fatalf("unmarshal progress: %v (%s)", err, stderr.String())
+			}
+			gotEG := rec["eg"].(map[string]any)
+			gotLI := rec["li"].(map[string]any)
+			if rec["mode"] != tc.modeName ||
+				gotEG["unit"].(float64) != float64(egBaseUnit+20) ||
+				gotEG["step_total"].(float64) != float64(egUnitBytes) ||
+				gotEG["units_total"].(float64) != float64(egUnitsTotal) ||
+				gotLI["units_total"].(float64) != float64(liUnitsTotal) {
+				t.Fatalf("unexpected Z6III progress legs: %s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestZfFlashLegs64KiBGeometry exercises STATUS view 3 decoding and progress
+// records for Zf geometry: 64 KiB NOR erase units, EG base unit 22 (boot
+// u0..21, tail u1432..2047), 1208 EG units (C3.01 0x4b7a595), and 13308 LI
+// pages (C3.01 0x19fe000) across parallel and sequential fallback.
+func TestZfFlashLegs64KiBGeometry(t *testing.T) {
+	zf := lookupModel("Zf")
+	if zf == nil {
+		t.Fatal("Zf profile missing")
+	}
+	egUnitBytes := zf.NORUnitBytes
+	egBaseUnit := zf.norEGBaseUnit()
+	egUnitsTotal := zf.norUnitsForBytes(0x4b7a595) // Zf C3.01 EG -> 1208 units
+	liUnitsTotal := zf.nandPagesForBytes(0x19fe000) // Zf C3.01 LI -> 13308 pages
+	if egUnitBytes != 65536 || egBaseUnit != 22 || egUnitsTotal != 1208 || liUnitsTotal != 13308 {
+		t.Fatalf("unexpected Zf derived geometry: unit=%d base=%d eg=%d li=%d",
+			egUnitBytes, egBaseUnit, egUnitsTotal, liUnitsTotal)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		mode     uint8
+		modeName string
+	}{
+		{"zf_flash_both_parallel", 1, "parallel"},
+		{"zf_flash_both_sequential", 2, "sequential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			ep := epoch{gen: 17, nonce: testNonce}
+			s := &session{
+				cfg:   &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute},
+				out:   &output{stderr: &stderr},
+				ep:    ep,
+				hello: &helloInfo{Version: 1, Model: "Zf", Build: "zf-test"},
+				model: zf,
+			}
+			c, err := parseCommand([]string{"flash", "both", "eg2110_030100.bi", "li2110_030100.bi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := prepare(c, s.cfg, nil); f != nil {
+				t.Fatal(f)
+			}
+			t0 := time.Now()
+			st := &reqState{c: c, r: newResult(c), fg: 4, start: t0, last: t0}
+			s.onSnapshot(st, encodeView0(17, 17, 9, 4, opFlash, 7, 0, 1, 32768, egUnitBytes, 120, egUnitsTotal+liUnitsTotal), "ep0")
+			s.onLegSnapshot(st, encodeView3(view3{
+				Schema: 1, Kind: 5, Mode: tc.mode, Flags: 0x03,
+				JobSerial: 9, OriginGen: 17, OriginReq: 4, Activity: 7,
+				LI: flashLeg{UnitsDone: 100, UnitsTotal: liUnitsTotal, Unit: 100, StepDone: 2048, StepTotal: 2048, Attempt: 1, Phase: 6, State: 1, Touched: 1},
+				EG: flashLeg{UnitsDone: 20, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 20, StepDone: 32768, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1},
+			}), "ep0")
+			s.progressRecord(st, t0.Add(2*time.Second))
+
+			var rec map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &rec); err != nil {
+				t.Fatalf("unmarshal progress: %v (%s)", err, stderr.String())
+			}
+			gotEG := rec["eg"].(map[string]any)
+			gotLI := rec["li"].(map[string]any)
+			if rec["mode"] != tc.modeName ||
+				gotEG["unit"].(float64) != float64(egBaseUnit+20) ||
+				gotEG["step_total"].(float64) != float64(egUnitBytes) ||
+				gotEG["units_total"].(float64) != float64(egUnitsTotal) ||
+				gotLI["units_total"].(float64) != float64(liUnitsTotal) {
+				t.Fatalf("unexpected Zf progress legs: %s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestZ5IIFlashLegs64KiBGeometry exercises STATUS view 3 decoding and progress
+// records for Z5II geometry: 64 KiB NOR erase units, EG base unit 22 (boot
+// u0..21, tail u1432..2047), 1222 EG units (C1.10 0x4c57975), and 13369 LI
+// pages (C1.10 0x1a1c800) across parallel and sequential fallback.
+func TestZ5IIFlashLegs64KiBGeometry(t *testing.T) {
+	z5ii := lookupModel("Z5II")
+	if z5ii == nil {
+		t.Fatal("Z5II profile missing")
+	}
+	egUnitBytes := z5ii.NORUnitBytes
+	egBaseUnit := z5ii.norEGBaseUnit()
+	egUnitsTotal := z5ii.norUnitsForBytes(0x4c57975)  // Z5II C1.10 EG -> 1222 units
+	liUnitsTotal := z5ii.nandPagesForBytes(0x1a1c800) // Z5II C1.10 LI -> 13369 pages
+	if egUnitBytes != 65536 || egBaseUnit != 22 || egUnitsTotal != 1222 || liUnitsTotal != 13369 {
+		t.Fatalf("unexpected Z5II derived geometry: unit=%d base=%d eg=%d li=%d",
+			egUnitBytes, egBaseUnit, egUnitsTotal, liUnitsTotal)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		mode     uint8
+		modeName string
+	}{
+		{"z5ii_flash_both_parallel", 1, "parallel"},
+		{"z5ii_flash_both_sequential", 2, "sequential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			ep := epoch{gen: 18, nonce: testNonce}
+			s := &session{
+				cfg:   &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute},
+				out:   &output{stderr: &stderr},
+				ep:    ep,
+				hello: &helloInfo{Version: 1, Model: "Z5II", Build: "z5ii-test"},
+				model: z5ii,
+			}
+			c, err := parseCommand([]string{"flash", "both", "eg2270_011000.bi", "li2270_011000.bi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := prepare(c, s.cfg, nil); f != nil {
+				t.Fatal(f)
+			}
+			t0 := time.Now()
+			st := &reqState{c: c, r: newResult(c), fg: 4, start: t0, last: t0}
+			s.onSnapshot(st, encodeView0(18, 18, 9, 4, opFlash, 7, 0, 1, 32768, egUnitBytes, 120, egUnitsTotal+liUnitsTotal), "ep0")
+			s.onLegSnapshot(st, encodeView3(view3{
+				Schema: 1, Kind: 5, Mode: tc.mode, Flags: 0x03,
+				JobSerial: 9, OriginGen: 18, OriginReq: 4, Activity: 7,
+				LI: flashLeg{UnitsDone: 100, UnitsTotal: liUnitsTotal, Unit: 100, StepDone: 2048, StepTotal: 2048, Attempt: 1, Phase: 6, State: 1, Touched: 1},
+				EG: flashLeg{UnitsDone: 20, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 20, StepDone: 32768, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1},
+			}), "ep0")
+			s.progressRecord(st, t0.Add(2*time.Second))
+
+			var rec map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &rec); err != nil {
+				t.Fatalf("unmarshal progress: %v (%s)", err, stderr.String())
+			}
+			gotEG := rec["eg"].(map[string]any)
+			gotLI := rec["li"].(map[string]any)
+			if rec["mode"] != tc.modeName ||
+				gotEG["unit"].(float64) != float64(egBaseUnit+20) ||
+				gotEG["step_total"].(float64) != float64(egUnitBytes) ||
+				gotEG["units_total"].(float64) != float64(egUnitsTotal) ||
+				gotLI["units_total"].(float64) != float64(liUnitsTotal) {
+				t.Fatalf("unexpected Z5II progress legs: %s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestZ9FlashLegs128KiBGeometry exercises STATUS view 3 decoding and progress
+// records for Z9 geometry: 128 KiB NOR erase units, EG base unit 11
+// (boot u0..10, tail u716..1023), 625 EG units (C5.30 0x4e0878d), and 8760 LI
+// pages (C5.30 0x111c000) across parallel and sequential fallback.
+func TestZ9FlashLegs128KiBGeometry(t *testing.T) {
+	z9 := lookupModel("Z9")
+	if z9 == nil {
+		t.Fatal("Z9 profile missing")
+	}
+	egUnitBytes := z9.NORUnitBytes
+	egBaseUnit := z9.norEGBaseUnit()
+	egUnitsTotal := z9.norUnitsForBytes(0x4e0878d)  // Z9 C5.30 EG -> 625 units
+	liUnitsTotal := z9.nandPagesForBytes(0x111c000) // Z9 C5.30 LI -> 8760 pages
+	if egUnitBytes != 131072 || egBaseUnit != 11 || egUnitsTotal != 625 || liUnitsTotal != 8760 {
+		t.Fatalf("unexpected Z9 derived geometry: unit=%d base=%d eg=%d li=%d",
+			egUnitBytes, egBaseUnit, egUnitsTotal, liUnitsTotal)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		mode     uint8
+		modeName string
+	}{
+		{"z9_flash_both_parallel", 1, "parallel"},
+		{"z9_flash_both_sequential", 2, "sequential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			ep := epoch{gen: 19, nonce: testNonce}
+			s := &session{
+				cfg:   &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute},
+				out:   &output{stderr: &stderr},
+				ep:    ep,
+				hello: &helloInfo{Version: 1, Model: "Z9", Build: "z9-test"},
+				model: z9,
+			}
+			c, err := parseCommand([]string{"flash", "both", "eg1990_0530p0.bi", "li1990_0530p0.bi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := prepare(c, s.cfg, nil); f != nil {
+				t.Fatal(f)
+			}
+			t0 := time.Now()
+			st := &reqState{c: c, r: newResult(c), fg: 4, start: t0, last: t0}
+			s.onSnapshot(st, encodeView0(19, 19, 10, 4, opFlash, 7, 0, 1, 32768, egUnitBytes, 120, egUnitsTotal+liUnitsTotal), "ep0")
+			s.onLegSnapshot(st, encodeView3(view3{
+				Schema: 1, Kind: 5, Mode: tc.mode, Flags: 0x03,
+				JobSerial: 10, OriginGen: 19, OriginReq: 4, Activity: 7,
+				LI: flashLeg{UnitsDone: 100, UnitsTotal: liUnitsTotal, Unit: 100, StepDone: 2048, StepTotal: 2048, Attempt: 1, Phase: 6, State: 1, Touched: 1},
+				EG: flashLeg{UnitsDone: 20, UnitsTotal: egUnitsTotal, Unit: egBaseUnit + 20, StepDone: 32768, StepTotal: egUnitBytes, Attempt: 1, Phase: 4, State: 1, Touched: 1},
+			}), "ep0")
+			s.progressRecord(st, t0.Add(2*time.Second))
+
+			var rec map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &rec); err != nil {
+				t.Fatalf("unmarshal progress: %v (%s)", err, stderr.String())
+			}
+			gotEG := rec["eg"].(map[string]any)
+			gotLI := rec["li"].(map[string]any)
+			if rec["mode"] != tc.modeName ||
+				gotEG["unit"].(float64) != float64(egBaseUnit+20) ||
+				gotEG["step_total"].(float64) != float64(egUnitBytes) ||
+				gotEG["units_total"].(float64) != float64(egUnitsTotal) ||
+				gotLI["units_total"].(float64) != float64(liUnitsTotal) {
+				t.Fatalf("unexpected Z9 progress legs: %s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestFlashForceCLIAndWireEncoding(t *testing.T) {
+	cases := []struct {
+		argv  []string
+		name  string
+		subop byte
+		legs  bool
+	}{
+		{[]string{"flash", "--force", "eg", "EG.BIN"}, "flash --force eg", 10, false},
+		{[]string{"flash", "eg", "--force", "EG.BIN"}, "flash --force eg", 10, false},
+		{[]string{"flash", "eg", "EG.BIN", "--force"}, "flash --force eg", 10, false},
+		{[]string{"flash", "--force", "li", "LI.BIN"}, "flash --force li", 11, false},
+		{[]string{"flash", "--force", "both", "EG.BIN", "LI.BIN"}, "flash --force both", 12, true},
+		{[]string{"flash", "both", "--force", "EG.BIN", "LI.BIN"}, "flash --force both", 12, true},
+		{[]string{"flash", "eg", "EG.BIN"}, "flash eg", 4, false},
+		{[]string{"flash", "li", "LI.BIN"}, "flash li", 5, false},
+		{[]string{"flash", "both", "EG.BIN", "LI.BIN"}, "flash both", 6, true},
+		{[]string{"flash", "--check", "eg", "EG.BIN"}, "flash --check eg", 7, false},
+		{[]string{"flash", "--check", "li", "LI.BIN"}, "flash --check li", 8, false},
+		{[]string{"flash", "--check", "both", "EG.BIN", "LI.BIN"}, "flash --check both", 9, false},
+	}
+	cfg := &config{idleTimeout: 5 * time.Second}
+	for _, tc := range cases {
+		c, err := parseCommand(tc.argv)
+		if err != nil {
+			t.Fatalf("%v: unexpected parse error: %v", tc.argv, err)
+		}
+		if f := prepare(c, cfg, nil); f != nil {
+			t.Fatalf("%v: unexpected prepare failure: %+v", tc.argv, f)
+		}
+		if c.name != tc.name || c.opcode != opFlash || len(c.operands) == 0 || c.operands[0] != tc.subop {
+			t.Fatalf("%v: got name=%q op=0x%02x subop=%v want name=%q subop=%d",
+				tc.argv, c.name, c.opcode, c.operands, tc.name, tc.subop)
+		}
+		if c.wantsFlashLegs() != tc.legs {
+			t.Fatalf("%v: wantsFlashLegs()=%v want %v", tc.argv, c.wantsFlashLegs(), tc.legs)
+		}
+	}
+
+	// Invalid --force combinations must be rejected locally at parse time.
+	for _, bad := range [][]string{
+		{"flash", "--force"},
+		{"flash", "--force", "--check", "eg", "EG.BIN"},
+		{"flash", "--check", "--force", "both", "EG.BIN", "LI.BIN"},
+		{"flash", "--force", "verify", "PKG.BIN"},
+		{"flash", "--force", "scratch-eg", "12345678", "PKG.BIN"},
+	} {
+		if _, err := parseCommand(bad); err == nil {
+			t.Fatalf("%v: expected usage error, got nil", bad)
+		}
+	}
+
+	// View 3 force bit 3 decoded cleanly.
+	v3 := parseView3FieldsForTest(t, encodeView3(view3{Schema: 1, Kind: 5, Mode: 1, Flags: 0x0b}))
+	if v3["force"] != true || v3["active"] != true || v3["touched"] != true {
+		t.Fatalf("expected force=true in view3 fields, got %+v", v3)
+	}
+}
+
+func parseView3FieldsForTest(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	v, ok := parseView3(b)
+	if !ok {
+		t.Fatal("parseView3 failed")
+	}
+	return v.fields()
+}
+
+func TestFlashStageLabeledProgressDefaultAndForce(t *testing.T) {
+	ep := epoch{gen: 21, nonce: testNonce}
+	cfg := &config{progressInterval: time.Second, idleTimeout: 10 * time.Second, timeout: time.Minute}
+
+	parseLines := func(buf *bytes.Buffer) []map[string]any {
+		var out []map[string]any
+		for _, ln := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(ln) == 0 {
+				continue
+			}
+			var m map[string]any
+			if err := json.Unmarshal(ln, &m); err != nil {
+				t.Fatalf("bad progress JSON %q: %v", string(ln), err)
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+
+	// 1) Default flash both: verify -> byte-weighted flashing N% -> flash done -> purge start -> purge done.
+	var stderr bytes.Buffer
+	s := &session{cfg: cfg, out: &output{stderr: &stderr}, ep: ep, hello: &helloInfo{Version: 1, Model: "Z9"}}
+	c, err := parseCommand([]string{"flash", "both", "eg.bi", "li.bi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := prepare(c, cfg, nil); f != nil {
+		t.Fatal(f)
+	}
+	t0 := time.Now()
+	st := &reqState{c: c, r: newResult(c), fg: 1, start: t0, last: t0}
+
+	// Verify start + mid-verify whiteboard + verify good
+	st.text = append(st.text, []byte("FLASH stage=verify input=li.bi status=start\r\n")...)
+	s.consumeFlashText(st, t0.Add(100*time.Millisecond))
+	s.onSnapshot(st, encodeView0(21, 21, 1, 1, opFlash, 3, 0, 1, 5000, 10000, 0, 0), "ep0")
+	s.progressRecord(st, t0.Add(2*time.Second))
+	st.text = append(st.text, []byte("check li.bi valid form=member bytes=10000 units=5 trailer=ok crc32=11223344\r\n")...)
+	s.consumeFlashText(st, t0.Add(3*time.Second))
+	st.text = append(st.text, []byte("check eg.bi valid form=member bytes=81920000 units=625 trailer=ok crc32=55667788\r\n")...)
+	s.consumeFlashText(st, t0.Add(4*time.Second))
+
+	// Flashing progress: LI 8760/8760 (17.9 MB) DONE + EG 0/625 (81.9 MB) -> byte-weighted ~18%, NOT 93%!
+	s.onSnapshot(st, encodeView0(21, 21, 1, 1, opFlash, 7, 0, 1, 0, 131072, 8760, 8760+625), "ep0")
+	s.onLegSnapshot(st, encodeView3(view3{
+		Schema: 1, Kind: 5, Mode: 1, Flags: 0x03, JobSerial: 1, OriginGen: 21, OriginReq: 1, Activity: 7,
+		LI: flashLeg{UnitsDone: 8760, UnitsTotal: 8760, StepDone: 2048, StepTotal: 2048, Phase: 6, State: 2, Touched: 1},
+		EG: flashLeg{UnitsDone: 0, UnitsTotal: 625, Unit: 11, StepDone: 0, StepTotal: 131072, Phase: 1, State: 1, Touched: 1},
+	}), "ep0")
+	s.progressRecord(st, t0.Add(6*time.Second))
+
+	// Flash done -> Purge start -> Purge done
+	st.text = append(st.text, []byte("FLASH stage=flash status=done verified=000024a9 failures=00000000\r\nFLASH stage=purge status=start\r\nFLASH stage=purge status=done discarded=0000000c\r\n")...)
+	s.consumeFlashText(st, t0.Add(8*time.Second))
+
+	recs := parseLines(&stderr)
+	wantMsgs := []string{
+		"verifying input li.bi",
+		"verifying input li.bi",
+		"verifying input li.bi -> good",
+		"verifying input eg.bi -> good",
+		"flashing progress: 17%",
+		"flash done",
+		"purging revert history",
+		"purge done",
+	}
+	if len(recs) != len(wantMsgs) {
+		t.Fatalf("got %d progress lines, want %d:\n%s", len(recs), len(wantMsgs), stderr.String())
+	}
+	for i, want := range wantMsgs {
+		if recs[i]["msg"] != want {
+			t.Errorf("line %d: msg=%q want %q (%v)", i, recs[i]["msg"], want, recs[i])
+		}
+	}
+	if recs[7]["discarded"].(float64) != 12 {
+		t.Fatalf("expected discarded=12, got %v", recs[7]["discarded"])
+	}
+
+	// 2) Default flash verify error stops cleanly with "verifying input <name> -> error: <detail>".
+	stderr.Reset()
+	c2, _ := parseCommand([]string{"flash", "eg", "bad.bi"})
+	prepare(c2, cfg, nil)
+	st2 := &reqState{c: c2, r: newResult(c2), fg: 2, start: t0, last: t0}
+	st2.text = append(st2.text, []byte("check bad.bi invalid encrypted package\r\n")...)
+	s.consumeFlashText(st2, t0.Add(time.Second))
+	recs2 := parseLines(&stderr)
+	if len(recs2) != 1 || recs2[0]["msg"] != "verifying input bad.bi -> error: encrypted package" ||
+		recs2[0]["stage"] != "verify" || recs2[0]["status"] != "error" {
+		t.Fatalf("unexpected verify error progress: %s", stderr.String())
+	}
+
+	// 3) flash --force: suppresses WB_PLAN & WB_CLEANUP, emits ONLY flashing progress + flash done.
+	stderr.Reset()
+	c3, _ := parseCommand([]string{"flash", "--force", "eg", "raw.bi"})
+	prepare(c3, cfg, nil)
+	st3 := &reqState{c: c3, r: newResult(c3), fg: 3, start: t0, last: t0}
+	s.onSnapshot(st3, encodeView0(21, 21, 3, 3, opFlash, 3, 0, 1, 1000, 2000, 0, 0), "ep0")
+	s.progressRecord(st3, t0.Add(2*time.Second)) // WB_PLAN must be suppressed on --force
+	s.onSnapshot(st3, encodeView0(21, 21, 3, 3, opFlash, 7, 0, 1, 65536, 131072, 1, 4), "ep0")
+	s.progressRecord(st3, t0.Add(4*time.Second)) // (1*131072 + 65536) / (4*131072) = 37%
+	st3.text = append(st3.text, []byte("FLASH stage=flash status=done verified=00000004 failures=00000000\r\n")...)
+	s.consumeFlashText(st3, t0.Add(6*time.Second))
+	recs3 := parseLines(&stderr)
+	if len(recs3) != 2 ||
+		recs3[0]["msg"] != "flashing progress: 37%" || recs3[0]["stage"] != "flash" ||
+		recs3[1]["msg"] != "flash done" || recs3[1]["stage"] != "flash" {
+		t.Fatalf("unexpected --force progress: %s", stderr.String())
+	}
+}

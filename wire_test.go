@@ -85,12 +85,12 @@ func TestHelloReply(t *testing.T) {
 	ops[2] = 0x01 // 0x10
 	b = append(b, ops...)
 	b = append(b, 2, 3)
-	b = append(b, "M1abc"...)
+	b = append(b, "ZRabc"...)
 	h, err := parseHelloOK(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.MaxRx != 303 || h.MaxTx != 1036 || h.Model != "M1" || h.Build != "abc" || !h.routed(0x10) || h.routed(0x11) {
+	if h.MaxRx != 303 || h.MaxTx != 1036 || h.Model != "ZR" || h.Build != "abc" || !h.routed(0x10) || h.routed(0x11) {
 		t.Fatalf("%+v", h)
 	}
 }
@@ -256,6 +256,8 @@ func TestCardAndPatchCommands(t *testing.T) {
 		{"activate IMG-X.BIN", 0x29, false, []byte("IMG-X.BIN")},
 		{"card-activate IMG-X.BIN", 0x29, false, []byte("IMG-X.BIN")},
 		{"history", 0x18, true, nil},
+		{"history purge", 0x18, false, []byte{1}},
+		{"history clear", 0x18, false, []byte{1}},
 		{"plugin-history", 0x18, true, nil},
 		{"plugin-status", 0x18, true, nil},
 		{"list", 0x12, true, nil},
@@ -275,7 +277,7 @@ func TestCardAndPatchCommands(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range []string{"shutdown now", "poweroff now", "reboot", "activate", "activate A B", "history 2", "history --confirm-hash 1234", "plugin-status --ep0", "revert 2"} {
+	for _, args := range []string{"shutdown now", "poweroff now", "reboot", "activate", "activate A B", "history 2", "history purge extra", "history --confirm-hash 1234", "plugin-status --ep0", "revert 2"} {
 		c, err := parseCommand(strings.Fields(args))
 		if err == nil && prepare(c, &config{}, nil) == nil {
 			t.Errorf("accepted %q", args)
